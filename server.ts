@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Request, type Response } from 'express';
 import multer from 'multer';
-import { createServer as createViteServer } from 'vite';
 import type {
   BusinessLineKey,
   CashBankAccountType,
@@ -111,7 +110,19 @@ async function resolveOptionalUser(req: Request): Promise<PublicUser | undefined
 }
 
 async function startServer(): Promise<void> {
-  await store.init();
+  const isProduction =
+    process.env.NODE_ENV === 'production' ||
+    Boolean(process.env.RAILWAY_ENVIRONMENT) ||
+    Boolean(process.env.RENDER);
+
+  let storeInitError: string | null = null;
+  try {
+    await store.init();
+  } catch (err) {
+    storeInitError = err instanceof Error ? err.message : String(err);
+    console.error('[startup] Inisialisasi database gagal:', storeInitError);
+  }
+
   const app = express();
   app.use(express.json({ limit: '2mb' }));
   app.use((_req: Request, res: Response, next: express.NextFunction) => {
@@ -121,7 +132,23 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true });
+    if (storeInitError) {
+      res.status(503).json({ ok: false, error: storeInitError });
+      return;
+    }
+    res.json({
+      ok: true,
+      mode: store.getActiveSyncMode(),
+      supabaseConfigured: isSupabaseConfigured(),
+    });
+  });
+
+  app.use('/api', (req: Request, res: Response, next: express.NextFunction) => {
+    if (storeInitError && req.path !== '/health') {
+      res.status(503).json({ error: storeInitError });
+      return;
+    }
+    next();
   });
 
   // ── Public Catalog & Checkout ──────────────────────────────────────────────
@@ -2453,7 +2480,8 @@ async function startServer(): Promise<void> {
     }
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -2469,7 +2497,9 @@ async function startServer(): Promise<void> {
 
   const port = Number(process.env.PORT || 3000);
   app.listen(port, '0.0.0.0', () => {
-    console.log(`Media Creative Digital server aktif di port ${port}`);
+    console.log(
+      `Media Creative Digital server aktif di port ${port} (env=${isProduction ? 'production' : 'development'}, db=${storeInitError ? 'error' : store.getActiveSyncMode()})`,
+    );
   });
 }
 
