@@ -1,0 +1,6 @@
+{
+  "name": "Media Creative Digital",
+  "description": "Platform katalog produk digital dan operasional bisnis terpadu untuk Queinvite, Guestly, serta layanan pembuatan website dan aplikasi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

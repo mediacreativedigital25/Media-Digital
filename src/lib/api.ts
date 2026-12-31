@@ -1,0 +1,99 @@
+import type { ProductBillingScheme } from '../types/domain.ts';
+
+export function getBillingSchemeLabel(scheme?: ProductBillingScheme): string {
+  if (scheme === 'monthly') return 'Bulanan';
+  if (scheme === 'yearly') return 'Tahunan';
+  return 'Sekali Beli';
+}
+
+export function getBillingSchemeSuffix(scheme?: ProductBillingScheme): string {
+  if (scheme === 'monthly') return '/bln';
+  if (scheme === 'yearly') return '/thn';
+  return '';
+}
+
+export function formatRupiah(amount: number): string {
+  return new Intl.NumberFormat('id-ID', {
+    style: 'currency',
+    currency: 'IDR',
+    maximumFractionDigits: 0,
+  }).format(amount);
+}
+
+export function formatDateShort(iso: string): string {
+  if (!iso) return '-';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(date);
+}
+
+export function formatDateTime(iso: string): string {
+  if (!iso) return '-';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
+
+export function isSafeMediaUrl(url?: string): boolean {
+  if (!url) return false;
+  if (url.startsWith('/')) return true;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export async function apiFetch<T>(
+  path: string,
+  options: RequestInit & { token?: string | null } = {},
+): Promise<T> {
+  const { token, headers, body, ...rest } = options;
+  const mergedHeaders = new Headers(headers);
+  if (token) {
+    mergedHeaders.set('Authorization', `Bearer ${token}`);
+  }
+  if (body && !(body instanceof FormData) && !mergedHeaders.has('Content-Type')) {
+    mergedHeaders.set('Content-Type', 'application/json');
+  }
+
+  const res = await fetch(path, {
+    ...rest,
+    headers: mergedHeaders,
+    body,
+  });
+
+  const rawText = await res.text();
+  let data: (T & { error?: string }) | null = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText) as T & { error?: string };
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!res.ok) {
+    throw new Error(data?.error || `Permintaan gagal (${res.status}).`);
+  }
+
+  if (res.status !== 204 && !data) {
+    const contentType = res.headers.get('content-type') || 'tidak diketahui';
+    throw new Error(
+      `Respons server tidak valid (${res.status}, ${contentType}). Pastikan layanan upload API aktif.`,
+    );
+  }
+
+  return (data ?? {}) as T;
+}

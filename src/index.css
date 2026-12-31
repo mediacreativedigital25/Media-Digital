@@ -1,0 +1,148 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --mcd-bg: #FAFAFB;
+  --mcd-surface: #FFFFFF;
+  --mcd-surface-subtle: #F5F6F8;
+  --mcd-border: #E6E8EC;
+  --mcd-text: #1D2129;
+  --mcd-text-muted: #64748B;
+  --mcd-primary: #1677FF;
+  --mcd-primary-hover: #0958D9;
+  --mcd-primary-soft: #E6F4FF;
+  --mcd-success: #52C41A;
+  --mcd-warning: #FAAD14;
+  --mcd-error: #FF4D4F;
+}
+
+.dark {
+  --mcd-bg: #0F172A;
+  --mcd-surface: #1E293B;
+  --mcd-surface-subtle: #162032;
+  --mcd-border: #334155;
+  --mcd-text: #F8FAFC;
+  --mcd-text-muted: #94A3B8;
+  --mcd-primary: #3B82F6;
+  --mcd-primary-hover: #60A5FA;
+  --mcd-primary-soft: rgba(59, 130, 246, 0.14);
+}
+
+@layer base {
+  @media (prefers-reduced-motion: no-preference) {
+    html {
+      scroll-behavior: smooth;
+    }
+  }
+
+  #beranda,
+  #keunggulan,
+  #lini-bisnis,
+  #explore-solutions,
+  #katalog,
+  #cara-kerja,
+  #faq,
+  #konsultasi {
+    scroll-margin-top: 84px;
+  }
+
+  body {
+    font-family: 'Public Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--mcd-bg);
+    color: var(--mcd-text);
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Plus Jakarta Sans', 'Public Sans', sans-serif;
+  }
+
+  .font-mono-tabular {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.dashboard-mantis,
+.dashboard-mantis h1,
+.dashboard-mantis h2,
+.dashboard-mantis h3,
+.dashboard-mantis h4,
+.dashboard-mantis .font-display,
+.dashboard-mantis .font-mono-tabular {
+  font-family: 'Public Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.dashboard-mantis .font-mono-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+}
+
+@keyframes mcd-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes mcd-backdrop-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes mcd-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mcd-card-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
+}
+
+.mcd-dialog-backdrop-in {
+  animation: mcd-backdrop-in 180ms ease-out forwards;
+}
+
+.mcd-dialog-backdrop-out {
+  animation: mcd-backdrop-out 160ms ease-in forwards;
+}
+
+.mcd-dialog-card-in {
+  animation: mcd-card-in 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.mcd-dialog-card-out {
+  animation: mcd-card-out 160ms ease-in forwards;
+}
+

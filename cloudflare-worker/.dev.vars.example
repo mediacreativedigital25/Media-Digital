@@ -1,0 +1,10 @@
+# Salin file ini menjadi .dev.vars untuk testing lokal Cloudflare Worker.
+# JANGAN commit file .dev.vars asli ke GitHub.
+# Untuk produksi, pasang secret via:
+#   npx wrangler secret put WP_WEBHOOK_SECRET
+#   npx wrangler secret put SUPABASE_URL
+#   npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+
+WP_WEBHOOK_SECRET=
+SUPABASE_URL=
+SUPABASE_SERVICE_ROLE_KEY=

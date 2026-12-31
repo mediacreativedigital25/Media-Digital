@@ -1,0 +1,8 @@
+[build]
+builder = "railpack"
+buildCommand = "npm install --include=dev && npm run build"
+
+[deploy]
+startCommand = "NODE_ENV=production node server.ts"
+healthcheckPath = "/api/health"
+healthcheckTimeout = 100

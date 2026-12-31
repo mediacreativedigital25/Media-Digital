@@ -1,0 +1,11 @@
+name = "queinvite-wp-webhook-worker"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+# JANGAN menaruh nilai secret di file ini.
+# Pasang ketiga secret di bawah melalui Cloudflare Dashboard
+# (Workers & Pages -> pilih worker -> Settings -> Variables and Secrets)
+# atau via CLI:
+#   npx wrangler secret put WP_WEBHOOK_SECRET
+#   npx wrangler secret put SUPABASE_URL
+#   npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
