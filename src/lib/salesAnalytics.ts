@@ -47,6 +47,7 @@ const PAYMENT_STATUS_LABEL: Record<PaymentStatus, string> = {
   cicil: 'Cicilan',
   paid: 'Lunas',
   refunded: 'Refund',
+  void: 'Dibatalkan (Void)',
 };
 
 export function escapeCsvCell(value: string | number): string {
@@ -72,11 +73,13 @@ export function buildUnifiedSalesRows(params: {
     if (inv.linkedOrderId) invoicedOrderIds.add(inv.linkedOrderId);
     invoicedNumbers.add(inv.invoiceNumber.trim().toUpperCase());
 
-    const paid = Math.max(
-      0,
-      inv.paidAmount ?? (inv.paymentStatus === 'paid' ? inv.totalAmount : 0),
-    );
-    const remaining = Math.max(0, inv.remainingAmount ?? inv.totalAmount - paid);
+    const isVoid = inv.paymentStatus === 'void';
+    const paid = isVoid
+      ? 0
+      : Math.max(0, inv.paidAmount ?? (inv.paymentStatus === 'paid' ? inv.totalAmount : 0));
+    const remaining = isVoid
+      ? 0
+      : Math.max(0, inv.remainingAmount ?? inv.totalAmount - paid);
 
     let tone: UnifiedSalesRow['statusTone'] = 'warning';
     if (inv.paymentStatus === 'paid') tone = 'success';
@@ -86,7 +89,7 @@ export function buildUnifiedSalesRows(params: {
       inv.paymentStatus === 'submitted'
     ) {
       tone = 'info';
-    } else if (inv.paymentStatus === 'refunded') {
+    } else if (inv.paymentStatus === 'refunded' || inv.paymentStatus === 'void') {
       tone = 'danger';
     }
 
@@ -106,9 +109,9 @@ export function buildUnifiedSalesRows(params: {
       partnerLabel: inv.partnerCode
         ? `${inv.partnerCode}${inv.partnerName ? ` · ${inv.partnerName}` : ''}`
         : '-',
-      subtotalAmount: inv.subtotalAmount,
-      discountAmount: inv.discountAmount,
-      totalAmount: inv.totalAmount,
+      subtotalAmount: isVoid ? 0 : inv.subtotalAmount,
+      discountAmount: isVoid ? 0 : inv.discountAmount,
+      totalAmount: isVoid ? 0 : inv.totalAmount,
       paidAmount: paid,
       remainingAmount: remaining,
       statusLabel: PAYMENT_STATUS_LABEL[inv.paymentStatus] || inv.paymentStatus,

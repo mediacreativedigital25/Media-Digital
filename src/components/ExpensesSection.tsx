@@ -24,6 +24,8 @@ import type {
   CashBankAccountType,
   CostCategory,
   CostEntry,
+  ExpenseActivityRecord,
+  ExpenseCategoryRecord,
   ExpenseStatus,
   ExpenseTransaction,
   MediaAsset,
@@ -46,6 +48,8 @@ export interface ExpensesSectionProps {
   businessLines: BusinessLine[];
   cashBankAccounts: CashBankAccount[];
   costs: CostEntry[];
+  expenseCategories?: ExpenseCategoryRecord[];
+  expenseActivities?: ExpenseActivityRecord[];
   expenseTransactions?: ExpenseTransaction[];
   users?: PublicUser[];
   orders: OrderRecord[];
@@ -206,6 +210,7 @@ function isPdfUrl(url?: string): boolean {
 
 function formatNotesSummary(params: {
   category: CostCategory | '';
+  isVehicleCategory?: boolean;
   purchaseDate?: string;
   vehiclePlate?: string;
   fuelLiters?: string | number;
@@ -215,7 +220,7 @@ function formatNotesSummary(params: {
   if (params.purchaseDate?.trim()) {
     parts.push(`Tgl Beli: ${formatDateShort(params.purchaseDate.trim())}`);
   }
-  if (params.category === 'kendaraan') {
+  if (params.isVehicleCategory ?? params.category === 'kendaraan') {
     if (params.vehiclePlate?.trim()) {
       parts.push(`Nopol: ${params.vehiclePlate.trim().toUpperCase()}`);
     }
@@ -255,6 +260,8 @@ export function ExpensesSection({
   currentUser,
   businessLines,
   cashBankAccounts,
+  expenseCategories = [],
+  expenseActivities = [],
   expenseTransactions = [],
   users = [],
   route,
@@ -264,6 +271,48 @@ export function ExpensesSection({
   const confirm = useConfirm();
   const showAlert = useAlert();
   const loading = useLoading();
+
+  const categoryLabelMap = useMemo(() => {
+    const map: Record<string, string> = { ...COST_CATEGORY_LABELS };
+    for (const c of expenseCategories) {
+      map[c.key] = c.name;
+    }
+    return map;
+  }, [expenseCategories]);
+
+  const vehicleCategoryKeys = useMemo(() => {
+    const set = new Set<string>(['kendaraan']);
+    for (const c of expenseCategories) {
+      if (c.requiresVehicleDetails) set.add(c.key);
+    }
+    return set;
+  }, [expenseCategories]);
+
+  const activeCategoryOptions = useMemo(() => {
+    if (expenseCategories.length > 0) {
+      return expenseCategories
+        .filter((c) => c.isActive)
+        .map((c) => ({
+          value: c.key,
+          label: c.name,
+          description: c.description || '',
+        }));
+    }
+    return COST_CATEGORY_OPTIONS;
+  }, [expenseCategories]);
+
+  const activeActivityPresets = useMemo(() => {
+    if (expenseActivities.length > 0) {
+      return expenseActivities
+        .filter((a) => a.isActive)
+        .map((a) => ({
+          title: a.title,
+          category: a.categoryKey,
+          hint: a.hint || '',
+        }));
+    }
+    return ACTIVITY_PRESETS;
+  }, [expenseActivities]);
   const canDelete = currentUser.role === 'super_admin' || currentUser.role === 'admin';
   const canApprove = currentUser.role === 'super_admin' || currentUser.role === 'admin';
   const canEditTransactionDate = currentUser.role === 'super_admin';
@@ -499,7 +548,7 @@ export function ExpensesSection({
         (it) =>
           it.userName.toLowerCase().includes(q) ||
           it.activity.toLowerCase().includes(q) ||
-          COST_CATEGORY_LABELS[it.category].toLowerCase().includes(q) ||
+          (categoryLabelMap[it.category] || it.category).toLowerCase().includes(q) ||
           it.businessLineName.toLowerCase().includes(q) ||
           (it.cashBankAccountName || '').toLowerCase().includes(q) ||
           (it.vehiclePlate || '').toLowerCase().includes(q) ||
@@ -509,7 +558,7 @@ export function ExpensesSection({
 
       return codeMatch || recordedMatch || notesMatch || itemMatch;
     });
-  }, [expenseTransactions, searchQuery, statusFilter, dateFrom, dateTo]);
+  }, [expenseTransactions, searchQuery, statusFilter, dateFrom, dateTo, categoryLabelMap]);
 
   const displayedTransactions = useMemo(
     () => filteredTransactions.slice(0, pageSize),
@@ -543,6 +592,7 @@ export function ExpensesSection({
   }
 
   function updateRowCategory(index: number, nextCategory: CostCategory) {
+    const isVehicleNext = vehicleCategoryKeys.has(nextCategory);
     setFormRows((prev) => {
       const copy = [...prev];
       const current = copy[index];
@@ -550,8 +600,8 @@ export function ExpensesSection({
       copy[index] = {
         ...current,
         category: nextCategory,
-        vehiclePlate: nextCategory === 'kendaraan' ? current.vehiclePlate : '',
-        fuelLiters: nextCategory === 'kendaraan' ? current.fuelLiters : '',
+        vehiclePlate: isVehicleNext ? current.vehiclePlate : '',
+        fuelLiters: isVehicleNext ? current.fuelLiters : '',
       };
       return copy;
     });
@@ -565,7 +615,7 @@ export function ExpensesSection({
       return;
     }
 
-    const isVehicle = row.category === 'kendaraan';
+    const isVehicle = vehicleCategoryKeys.has(row.category);
     const trimmedLiters = notesDraftLiters.trim();
     if (isVehicle && trimmedLiters !== '') {
       const numericLiters = Number(trimmedLiters);
@@ -696,7 +746,7 @@ export function ExpensesSection({
     setSaving(true);
     try {
       const itemsPayload = formRows.map((r) => {
-        const isVehicle = r.category === 'kendaraan';
+        const isVehicle = vehicleCategoryKeys.has(r.category);
         const parsedLiters =
           isVehicle && r.fuelLiters.trim() && Number(r.fuelLiters) > 0
             ? Number(Number(r.fuelLiters).toFixed(2))
@@ -888,18 +938,18 @@ export function ExpensesSection({
 
   const filteredPickerCategories = useMemo(() => {
     const q = pickerSearch.trim().toLowerCase();
-    if (!q) return COST_CATEGORY_OPTIONS;
-    return COST_CATEGORY_OPTIONS.filter(
+    if (!q) return activeCategoryOptions;
+    return activeCategoryOptions.filter(
       (opt) =>
         opt.label.toLowerCase().includes(q) ||
         opt.value.toLowerCase().includes(q) ||
         opt.description.toLowerCase().includes(q),
     );
-  }, [pickerSearch]);
+  }, [pickerSearch, activeCategoryOptions]);
 
   const filteredPickerActivities = useMemo(() => {
     const q = pickerSearch.trim().toLowerCase();
-    return ACTIVITY_PRESETS.filter((item) => {
+    return activeActivityPresets.filter((item) => {
       if (activityCategoryFilter !== 'all' && item.category !== activityCategoryFilter) {
         return false;
       }
@@ -907,10 +957,10 @@ export function ExpensesSection({
       return (
         item.title.toLowerCase().includes(q) ||
         item.hint.toLowerCase().includes(q) ||
-        COST_CATEGORY_LABELS[item.category].toLowerCase().includes(q)
+        (categoryLabelMap[item.category] || item.category).toLowerCase().includes(q)
       );
     });
-  }, [pickerSearch, activityCategoryFilter]);
+  }, [pickerSearch, activityCategoryFilter, activeActivityPresets, categoryLabelMap]);
 
   const marketOptions = useMemo(
     () => [
@@ -1237,7 +1287,7 @@ export function ExpensesSection({
                               <input
                                 type="text"
                                 readOnly
-                                value={row.category ? COST_CATEGORY_LABELS[row.category] || row.category : ''}
+                                value={row.category ? categoryLabelMap[row.category] || row.category : ''}
                                 onClick={() => openColumnPicker({ type: 'category', rowIndex: idx })}
                                 placeholder="Pilih Jenis..."
                                 className="w-full cursor-pointer rounded-lg border border-[#E6E8EC] bg-white py-1.5 pr-8 pl-2.5 text-xs text-[#1D2129] focus:border-[#1677FF] focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
@@ -1345,6 +1395,7 @@ export function ExpensesSection({
                             {(() => {
                               const notesSummary = formatNotesSummary({
                                 category: row.category,
+                                isVehicleCategory: vehicleCategoryKeys.has(row.category),
                                 purchaseDate: row.purchaseDate,
                                 vehiclePlate: row.vehiclePlate,
                                 fuelLiters: row.fuelLiters,
@@ -1591,7 +1642,7 @@ export function ExpensesSection({
                     className="rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs font-medium dark:border-slate-700 dark:bg-slate-800"
                   >
                     <option value="all">Semua Jenis Pengeluaran</option>
-                    {COST_CATEGORY_OPTIONS.map((opt) => (
+                    {activeCategoryOptions.map((opt) => (
                       <option key={opt.value} value={opt.value}>
                         {opt.label}
                       </option>
@@ -1838,7 +1889,7 @@ export function ExpensesSection({
                                   {item.title}
                                 </td>
                                 <td className="px-4 py-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                                  {COST_CATEGORY_LABELS[item.category]}
+                                  {categoryLabelMap[item.category] || item.category}
                                 </td>
                                 <td className="px-4 py-3 text-slate-500 dark:text-slate-400">
                                   {item.hint}
@@ -2041,9 +2092,9 @@ export function ExpensesSection({
             =================================================================== */}
         {notesPopupRowIndex !== null && formRows[notesPopupRowIndex] && (() => {
           const targetRow = formRows[notesPopupRowIndex];
-          const isVehicleCategory = targetRow.category === 'kendaraan';
+          const isVehicleCategory = vehicleCategoryKeys.has(targetRow.category);
           const categoryLabel = targetRow.category
-            ? COST_CATEGORY_LABELS[targetRow.category]
+            ? categoryLabelMap[targetRow.category] || targetRow.category
             : 'Belum Dipilih';
 
           return (
@@ -2620,7 +2671,7 @@ export function ExpensesSection({
                             {it.userName}
                           </td>
                           <td className="px-3 py-2.5 text-slate-600 dark:text-slate-300">
-                            {COST_CATEGORY_LABELS[it.category] || it.category}
+                            {categoryLabelMap[it.category] || it.category}
                           </td>
                           <td className="px-3 py-2.5 font-medium text-[#1D2129] dark:text-white">
                             {it.activity}
@@ -2637,6 +2688,7 @@ export function ExpensesSection({
                           <td className="px-3 py-2.5 text-slate-500 max-w-xs">
                             {formatNotesSummary({
                               category: it.category,
+                              isVehicleCategory: vehicleCategoryKeys.has(it.category),
                               purchaseDate: it.purchaseDate,
                               vehiclePlate: it.vehiclePlate,
                               fuelLiters: it.fuelLiters,

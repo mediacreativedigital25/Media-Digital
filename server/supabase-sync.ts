@@ -10,6 +10,8 @@ import type {
   CommissionStatus,
   CostCategory,
   CostEntry,
+  ExpenseActivityRecord,
+  ExpenseCategoryRecord,
   ExpenseItem,
   ExpenseStatus,
   ExpenseTransaction,
@@ -26,6 +28,7 @@ import type {
   ProductCategory,
   PublicUser,
   SalesInvoice,
+  SalesInvoiceRestockItem,
   SalesOrder,
   SalesOrderItem,
   SalesOrderStatus,
@@ -51,6 +54,8 @@ export interface StoreState {
   invoicePayments: InvoicePaymentRecord[];
   cashBankAccounts: CashBankAccount[];
   costs: CostEntry[];
+  expenseCategories?: ExpenseCategoryRecord[];
+  expenseActivities?: ExpenseActivityRecord[];
   expenseTransactions: ExpenseTransaction[];
   commissions: CommissionRecord[];
   salesTargets: SalesTarget[];
@@ -62,6 +67,8 @@ export interface StoreState {
   paymentCounter: number;
   cashBankCounter: number;
   productCategoryCounter: number;
+  expenseCategoryCounter?: number;
+  expenseActivityCounter?: number;
   homepageMedia?: HomepageMediaSettings;
 }
 
@@ -229,6 +236,9 @@ function mapProductToRow(p: Product): Record<string, unknown> {
     demo_username: p.demoUsername || null,
     demo_password: p.demoPassword || null,
     billing_scheme: p.billingScheme || 'one_time',
+    sku: p.sku || null,
+    track_stock: Boolean(p.trackStock),
+    stock: p.trackStock ? Math.max(0, Math.round(toNum(p.stock, 0))) : null,
     is_active: Boolean(p.isActive),
     created_at: p.createdAt || new Date().toISOString(),
   };
@@ -377,6 +387,10 @@ function mapSalesInvoiceToRow(inv: SalesInvoice): Record<string, unknown> {
     paid_amount: toNum(inv.paidAmount, 0),
     remaining_amount: toNum(inv.remainingAmount, 0),
     linked_order_id: inv.linkedOrderId || null,
+    canceled_at: inv.canceledAt || null,
+    canceled_by: inv.canceledBy || null,
+    cancel_reason: inv.cancelReason || null,
+    restocked_items: Array.isArray(inv.restockedItems) ? inv.restockedItems : null,
     created_by: inv.createdBy ?? '',
     created_at: inv.createdAt || new Date().toISOString(),
     updated_at: inv.updatedAt || inv.createdAt || new Date().toISOString(),
@@ -560,6 +574,9 @@ function rowToProduct(r: Record<string, unknown>): Product {
     demoUsername: toOptStr(r.demo_username),
     demoPassword: toOptStr(r.demo_password),
     billingScheme: (toOptStr(r.billing_scheme) as ProductBillingScheme) || 'one_time',
+    sku: toOptStr(r.sku),
+    trackStock: Boolean(r.track_stock),
+    stock: toOptNum(r.stock),
     isActive: Boolean(r.is_active),
     createdAt: String(r.created_at),
   };
@@ -710,6 +727,12 @@ function rowToSalesInvoice(r: Record<string, unknown>): SalesInvoice {
     paidAmount: toNum(r.paid_amount, 0),
     remainingAmount: toNum(r.remaining_amount, 0),
     linkedOrderId: toOptStr(r.linked_order_id),
+    canceledAt: toOptStr(r.canceled_at),
+    canceledBy: toOptStr(r.canceled_by),
+    cancelReason: toOptStr(r.cancel_reason),
+    restockedItems: Array.isArray(r.restocked_items)
+      ? (r.restocked_items as SalesInvoiceRestockItem[])
+      : undefined,
     createdBy: String(r.created_by ?? ''),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at ?? r.created_at),
@@ -879,10 +902,26 @@ function buildTableSpecs(state: StoreState): TableSpec[] {
         paymentCounter: state.paymentCounter,
         cashBankCounter: state.cashBankCounter,
         productCategoryCounter: state.productCategoryCounter,
+        expenseCategoryCounter: state.expenseCategoryCounter ?? 1,
+        expenseActivityCounter: state.expenseActivityCounter ?? 1,
       },
       updated_at: new Date().toISOString(),
     },
   ];
+  if (Array.isArray(state.expenseCategories)) {
+    settingsRows.push({
+      key: 'expense_categories',
+      value: state.expenseCategories,
+      updated_at: new Date().toISOString(),
+    });
+  }
+  if (Array.isArray(state.expenseActivities)) {
+    settingsRows.push({
+      key: 'expense_activities',
+      value: state.expenseActivities,
+      updated_at: new Date().toISOString(),
+    });
+  }
   if (state.homepageMedia) {
     settingsRows.push({
       key: 'homepage_media',
@@ -1117,6 +1156,14 @@ export async function loadStateFromSupabaseTables(
     const homepageMedia = settingsMap.get('homepage_media') as
       | HomepageMediaSettings
       | undefined;
+    const rawExpenseCategories = settingsMap.get('expense_categories');
+    const rawExpenseActivities = settingsMap.get('expense_activities');
+    const expenseCategories = Array.isArray(rawExpenseCategories)
+      ? (rawExpenseCategories as ExpenseCategoryRecord[])
+      : undefined;
+    const expenseActivities = Array.isArray(rawExpenseActivities)
+      ? (rawExpenseActivities as ExpenseActivityRecord[])
+      : undefined;
 
     const loadedState: StoreState = {
       businessLines: businessLines.map(rowToBusinessLine),
@@ -1129,6 +1176,8 @@ export async function loadStateFromSupabaseTables(
       invoicePayments: invoicePayments.map(rowToInvoicePayment),
       cashBankAccounts: cashBankAccounts.map(rowToCashBank),
       costs: costs.map(rowToCost),
+      expenseCategories,
+      expenseActivities,
       expenseTransactions: expenseTransactions.map(rowToExpenseTx),
       commissions: commissions.map(rowToCommission),
       salesTargets: salesTargets.map(rowToSalesTarget),
@@ -1152,6 +1201,8 @@ export async function loadStateFromSupabaseTables(
         1,
         toNum(counters.productCategoryCounter, productCategories.length + 1),
       ),
+      expenseCategoryCounter: toOptNum(counters.expenseCategoryCounter),
+      expenseActivityCounter: toOptNum(counters.expenseActivityCounter),
       homepageMedia,
     };
 

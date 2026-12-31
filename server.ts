@@ -100,6 +100,218 @@ function formatRupiahServer(amount: number): string {
   }).format(amount);
 }
 
+const DEFAULT_PUBLIC_SITE_URL = 'https://media-creative-digital.up.railway.app';
+const CS_INFO_PHONE = '085158636606';
+
+function resolvePublicBaseUrl(req?: Request): string {
+  const configured =
+    process.env.PUBLIC_APP_URL?.trim() || process.env.APP_URL?.trim();
+  if (configured) {
+    return configured.replace(/\/+$/, '');
+  }
+  if (req) {
+    const rawHost =
+      (typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host'].split(',')[0]?.trim()
+        : undefined) || req.get('host');
+    const rawProto =
+      (typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto'].split(',')[0]?.trim()
+        : undefined) || req.protocol;
+    if (
+      rawHost &&
+      !rawHost.startsWith('localhost') &&
+      !rawHost.startsWith('127.0.0.1') &&
+      !rawHost.startsWith('0.0.0.0')
+    ) {
+      const proto = rawProto === 'http' || rawProto === 'https' ? rawProto : 'https';
+      return `${proto}://${rawHost}`.replace(/\/+$/, '');
+    }
+  }
+  return DEFAULT_PUBLIC_SITE_URL;
+}
+
+function buildPublicPayUrl(invoiceNumber: string, req?: Request): string {
+  const baseUrl = resolvePublicBaseUrl(req);
+  return `${baseUrl}/pay/${encodeURIComponent(invoiceNumber.trim())}`;
+}
+
+function formatIndoDate(dateInput?: string): string {
+  if (!dateInput) {
+    return new Intl.DateTimeFormat('id-ID', {
+      day: '2-digit',
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'Asia/Jakarta',
+    }).format(new Date());
+  }
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(dateInput.trim())
+    ? `${dateInput.trim()}T00:00:00+07:00`
+    : dateInput.trim();
+  const parsed = new Date(normalized);
+  if (Number.isNaN(parsed.getTime())) return dateInput;
+  return new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'Asia/Jakarta',
+  }).format(parsed);
+}
+
+function formatPaymentMethodsText(
+  accounts: Array<{
+    name: string;
+    accountType: string;
+    bankName: string;
+    accountNumber: string;
+    accountHolder: string;
+    isActive: boolean;
+    showInCatalog: boolean;
+  }>,
+  preferred?: { methodName?: string; accountInfo?: string },
+): string {
+  if (preferred?.accountInfo) {
+    return `• *${preferred.methodName || 'Transfer / QRIS'}* — ${preferred.accountInfo}`;
+  }
+  const activeCatalog = accounts.filter((acc) => acc.isActive && acc.showInCatalog);
+  if (activeCatalog.length === 0) {
+    return '• Lihat opsi transfer & QRIS lengkap pada tautan tagihan di bawah';
+  }
+  return activeCatalog
+    .map((acc) => {
+      if (acc.accountType === 'qris') {
+        return `• *${acc.name}* (Scan QRIS melalui tautan tagihan di bawah)`;
+      }
+      const accNum =
+        acc.accountNumber && acc.accountNumber !== '-' ? ` ${acc.accountNumber}` : '';
+      return `• *${acc.name}*: ${acc.bankName}${accNum} a.n. ${acc.accountHolder}`;
+    })
+    .join('\n');
+}
+
+function buildInvoiceWaMessage(params: {
+  customerName: string;
+  invoiceNumber: string;
+  invoiceDate?: string;
+  dueDate?: string;
+  productName: string;
+  totalAmount: number;
+  paymentMethodsText: string;
+  req?: Request;
+}): string {
+  const payUrl = buildPublicPayUrl(params.invoiceNumber, params.req);
+  return [
+    `*RINCIAN INVOICE*`,
+    ``,
+    `Halo, *${params.customerName}*,`,
+    `Terima kasih telah menggunakan layanan *Media Creative Digital*. Berikut adalah rincian invoice Anda:`,
+    ``,
+    `Nomor Invoice : *#${params.invoiceNumber}*`,
+    `Tanggal : ${formatIndoDate(params.invoiceDate)}`,
+    ...(params.dueDate ? [`Jatuh Tempo : ${formatIndoDate(params.dueDate)}`] : []),
+    `Layanan : *${params.productName}*`,
+    `Total : *${formatRupiahServer(params.totalAmount)}*`,
+    ``,
+    `Silakan melakukan pembayaran melalui metode berikut:`,
+    params.paymentMethodsText,
+    ``,
+    `🔗 *Cek Tagihan & Bayar:*`,
+    payUrl,
+    ``,
+    `Jika Anda sudah melakukan pembayaran, mohon abaikan pesan ini. Setelah pembayaran berhasil diproses, kami akan segera mengirimkan konfirmasi kepada Anda.`,
+    ``,
+    `Info & Layanan:`,
+    CS_INFO_PHONE,
+  ].join('\n');
+}
+
+function buildPaymentProofReceivedWaMessage(params: {
+  customerName: string;
+  invoiceNumber: string;
+  req?: Request;
+}): string {
+  const payUrl = buildPublicPayUrl(params.invoiceNumber, params.req);
+  return [
+    `Halo *${params.customerName}*,`,
+    `Bukti pembayaran untuk invoice *#${params.invoiceNumber}* telah kami terima dan sedang dalam proses verifikasi oleh tim *Media Creative Digital*.`,
+    ``,
+    `🔗 *Cek Status Tagihan:*`,
+    payUrl,
+    ``,
+    `Info & Layanan:`,
+    CS_INFO_PHONE,
+  ].join('\n');
+}
+
+function buildPaymentSuccessWaMessage(params: {
+  customerName: string;
+  invoiceNumber: string;
+  paymentDate?: string;
+  productName: string;
+  amountPaid: number;
+  remainingAmount?: number;
+  req?: Request;
+}): string {
+  const payUrl = buildPublicPayUrl(params.invoiceNumber, params.req);
+  const isPaidOff = (params.remainingAmount ?? 0) <= 0;
+  const statusTagihan = isPaidOff
+    ? `LUNAS ✅`
+    : `Sebagian (Sisa tagihan: *${formatRupiahServer(params.remainingAmount ?? 0)}*)`;
+  return [
+    `*PEMBAYARAN BERHASIL*`,
+    ``,
+    `Halo *${params.customerName}*,`,
+    `Pembayaran Anda di *Media Creative Digital* telah berhasil diproses.`,
+    ``,
+    `Detail Pembayaran:`,
+    `Nomor Invoice : *#${params.invoiceNumber}*`,
+    `Tanggal : ${formatIndoDate(params.paymentDate)}`,
+    `Layanan : *${params.productName}*`,
+    `Total : *${formatRupiahServer(params.amountPaid)}*`,
+    `Status tagihan: ${statusTagihan}`,
+    ``,
+    `🔗 *Cek Status Tagihan:*`,
+    payUrl,
+    ``,
+    `Terima kasih telah menggunakan layanan kami.`,
+    ``,
+    `Info & Layanan:`,
+    CS_INFO_PHONE,
+  ].join('\n');
+}
+
+function buildOrderCancelledWaMessage(params: {
+  customerName: string;
+  invoiceNumber: string;
+  invoiceDate?: string;
+  productName: string;
+  totalAmount: number;
+  cancelReason?: string;
+  req?: Request;
+}): string {
+  const siteUrl = resolvePublicBaseUrl(params.req);
+  const cleanReason = params.cancelReason?.trim();
+  return [
+    `*PEMBATALAN PESANAN*`,
+    ``,
+    `Halo *${params.customerName}*,`,
+    `Kami ingin memberitahukan bahwa pesanan Anda di *Media Creative Digital* dengan detail berikut telah dibatalkan:`,
+    ``,
+    `Nomor Invoice : *#${params.invoiceNumber}*`,
+    `Tanggal : ${formatIndoDate(params.invoiceDate)}`,
+    `Layanan : *${params.productName}*`,
+    `Total : *${formatRupiahServer(params.totalAmount)}*`,
+    ...(cleanReason ? [`Keterangan : ${cleanReason}`] : []),
+    ``,
+    `Pesanan dibatalkan karena belum terselesaikan. Kami berharap di lain kesempatan Anda dapat menemukan layanan yang sesuai dari ${siteUrl}.`,
+    ``,
+    `Terima kasih atas perhatian dan kepercayaan Anda.`,
+    ``,
+    `Info & Layanan:`,
+    CS_INFO_PHONE,
+  ].join('\n');
+}
+
 async function resolveOptionalUser(req: Request): Promise<PublicUser | undefined> {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) return undefined;
@@ -195,21 +407,21 @@ async function startServer(): Promise<void> {
         actorUser,
       });
 
-      const methodLine = order.paymentAccountInfo
-        ? `Metode Bayar: *${order.paymentMethodName || 'Transfer'}* (${order.paymentAccountInfo})`
-        : null;
+      const cashBanks = await store.listCashBankAccounts();
+      const paymentMethodsText = formatPaymentMethodsText(cashBanks, {
+        methodName: order.paymentMethodName,
+        accountInfo: order.paymentAccountInfo,
+      });
 
-      const waMessage = [
-        `Halo ${order.clientName},`,
-        `Terima kasih telah memesan *${order.productName}* (${order.businessLineName}) di Media Creative Digital.`,
-        ``,
-        `No. Invoice: *${order.invoiceNumber}*`,
-        `Total Tagihan: *${formatRupiahServer(order.totalAmount)}*`,
-        ...(methodLine ? [methodLine] : []),
-        `Status: Menunggu Pembayaran`,
-        ``,
-        `Silakan lakukan pembayaran sesuai rincian invoice dan unggah bukti transfer melalui halaman invoice Anda.`,
-      ].join('\n');
+      const waMessage = buildInvoiceWaMessage({
+        customerName: order.clientName,
+        invoiceNumber: order.invoiceNumber,
+        invoiceDate: order.createdAt,
+        productName: order.productName,
+        totalAmount: order.totalAmount,
+        paymentMethodsText,
+        req,
+      });
 
       const waResult = await dispatchFonnteWhatsApp({
         phone: order.clientPhone,
@@ -263,11 +475,32 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      const salesInv = await store.findSalesInvoicePublic(order.invoiceNumber);
+      const salesInvoiceSummary = salesInv
+        ? {
+            invoiceNumber: salesInv.invoiceNumber,
+            invoiceDate: salesInv.invoiceDate,
+            dueDate: salesInv.dueDate,
+            paidAmount: salesInv.paidAmount ?? (salesInv.paymentStatus === 'paid' ? salesInv.totalAmount : 0),
+            remainingAmount:
+              salesInv.remainingAmount ??
+              (salesInv.paymentStatus === 'paid' ? 0 : salesInv.totalAmount),
+            paymentStatus: salesInv.paymentStatus,
+            cancelReason: salesInv.cancelReason,
+            items: salesInv.items.map((it) => ({
+              productName: it.productName,
+              qty: it.qty,
+              unitPrice: it.unitPrice,
+              subtotal: it.subtotal,
+            })),
+          }
+        : undefined;
+
       if (isStaff) {
-        res.json({ order });
+        res.json({ order, salesInvoiceSummary });
       } else {
         const { estimatedCost: _est, commissionAmount: _comm, ...publicOrder } = order;
-        res.json({ order: publicOrder });
+        res.json({ order: publicOrder, salesInvoiceSummary });
       }
     } catch {
       res.status(500).json({ error: 'Gagal memuat data invoice.' });
@@ -329,7 +562,11 @@ async function startServer(): Promise<void> {
 
         const updated = await store.attachPaymentProof(order.id, uploaded.url);
 
-        const waMessage = `Halo ${updated.clientName}, bukti pembayaran untuk ${updated.invoiceNumber} telah kami terima dan sedang dalam proses verifikasi oleh tim keuangan Media Creative Digital.`;
+        const waMessage = buildPaymentProofReceivedWaMessage({
+          customerName: updated.clientName,
+          invoiceNumber: updated.invoiceNumber,
+          req,
+        });
         const waRes = await dispatchFonnteWhatsApp({
           phone: updated.clientPhone,
           message: waMessage,
@@ -503,6 +740,9 @@ async function startServer(): Promise<void> {
           demoUrl?: string;
           demoUsername?: string;
           demoPassword?: string;
+          sku?: string;
+          trackStock?: boolean;
+          stock?: number;
         };
         if (!body.businessLineKey || !body.name?.trim() || !body.category?.trim()) {
           res.status(400).json({ error: 'Lini bisnis, nama produk, dan kategori wajib diisi.' });
@@ -722,12 +962,17 @@ async function startServer(): Promise<void> {
           String(req.params.id),
           req.authUser!,
         );
-        const waMessage = [
-          `Halo ${result.order.clientName},`,
-          `Sales Order *${result.salesOrder.soNumber}* telah diterbitkan menjadi Invoice *${result.order.invoiceNumber}* (${result.order.businessLineName}).`,
-          `Total Tagihan: *${formatRupiahServer(result.order.totalAmount)}*`,
-          `Silakan lakukan pembayaran agar tim kami dapat segera memproses pesanan Anda.`,
-        ].join('\n');
+        const cashBanks = await store.listCashBankAccounts();
+        const waMessage = buildInvoiceWaMessage({
+          customerName: result.salesInvoice.customerName,
+          invoiceNumber: result.salesInvoice.invoiceNumber,
+          invoiceDate: result.salesInvoice.invoiceDate,
+          dueDate: result.salesInvoice.dueDate,
+          productName: result.salesInvoice.items.map((i) => i.productName).join(', '),
+          totalAmount: result.salesInvoice.totalAmount,
+          paymentMethodsText: formatPaymentMethodsText(cashBanks),
+          req,
+        });
 
         const waResult = await dispatchFonnteWhatsApp({
           phone: result.order.clientPhone,
@@ -819,13 +1064,17 @@ async function startServer(): Promise<void> {
         });
 
         if (body.sendWhatsapp !== false) {
-          const waMessage = [
-            `Halo ${result.salesInvoice.customerName},`,
-            `Faktur & Invoice *${result.salesInvoice.invoiceNumber}* telah diterbitkan dari Sales Order *${result.salesInvoice.soNumber}* (${result.salesInvoice.businessLineName}).`,
-            `Total Tagihan: *${formatRupiahServer(result.salesInvoice.totalAmount)}*`,
-            `Jatuh Tempo: *${result.salesInvoice.dueDate}*`,
-            `Silakan lakukan pembayaran agar tim kami dapat segera memproses pesanan Anda.`,
-          ].join('\n');
+          const cashBanks = await store.listCashBankAccounts();
+          const waMessage = buildInvoiceWaMessage({
+            customerName: result.salesInvoice.customerName,
+            invoiceNumber: result.salesInvoice.invoiceNumber,
+            invoiceDate: result.salesInvoice.invoiceDate,
+            dueDate: result.salesInvoice.dueDate,
+            productName: result.salesInvoice.items.map((i) => i.productName).join(', '),
+            totalAmount: result.salesInvoice.totalAmount,
+            paymentMethodsText: formatPaymentMethodsText(cashBanks),
+            req,
+          });
 
           const waResult = await dispatchFonnteWhatsApp({
             phone: result.salesInvoice.customerPhone,
@@ -863,11 +1112,15 @@ async function startServer(): Promise<void> {
           req.authUser!.name,
         );
 
-        const waMessage = [
-          `Halo ${result.salesInvoice.customerName},`,
-          `Pembayaran untuk Faktur & Invoice *${result.salesInvoice.invoiceNumber}* senilai *${formatRupiahServer(result.salesInvoice.totalAmount)}* telah kami verifikasi.`,
-          `Tim *${result.salesInvoice.businessLineName}* segera memproses pesanan Anda.`,
-        ].join('\n');
+        const waMessage = buildPaymentSuccessWaMessage({
+          customerName: result.salesInvoice.customerName,
+          invoiceNumber: result.salesInvoice.invoiceNumber,
+          paymentDate: result.salesInvoice.paidAt,
+          productName: result.salesInvoice.items.map((i) => i.productName).join(', '),
+          amountPaid: result.salesInvoice.totalAmount,
+          remainingAmount: 0,
+          req,
+        });
 
         const waResult = await dispatchFonnteWhatsApp({
           phone: result.salesInvoice.customerPhone,
@@ -888,6 +1141,53 @@ async function startServer(): Promise<void> {
         res.json(result);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Gagal memverifikasi pembayaran faktur.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/sales-invoices/:id/void',
+    requireAuth,
+    requireRole(['super_admin', 'admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = (req.body || {}) as { reason?: string; sendWhatsapp?: boolean };
+        const result = await store.voidSalesInvoice({
+          invoiceId: String(req.params.id),
+          reason: body.reason || '',
+          actorUser: req.authUser!,
+        });
+
+        if (body.sendWhatsapp !== false && result.salesInvoice.customerPhone?.trim()) {
+          const waMessage = buildOrderCancelledWaMessage({
+            customerName: result.salesInvoice.customerName,
+            invoiceNumber: result.salesInvoice.invoiceNumber,
+            invoiceDate: result.salesInvoice.invoiceDate,
+            productName: result.salesInvoice.items.map((i) => i.productName).join(', '),
+            totalAmount: result.salesInvoice.totalAmount,
+            cancelReason: result.salesInvoice.cancelReason,
+            req,
+          });
+          const waResult = await dispatchFonnteWhatsApp({
+            phone: result.salesInvoice.customerPhone,
+            message: waMessage,
+          });
+          await store.addNotificationLog({
+            recipientPhone: result.salesInvoice.customerPhone,
+            recipientName: result.salesInvoice.customerName,
+            eventType: 'order_completed',
+            invoiceNumber: result.salesInvoice.invoiceNumber,
+            message: waMessage,
+            deliveryMode: waResult.deliveryMode,
+            status: waResult.status,
+            providerResponse: waResult.providerResponse,
+          });
+        }
+
+        res.json(result);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal membatalkan Faktur & Invoice.';
         res.status(400).json({ error: message });
       }
     },
@@ -954,22 +1254,15 @@ async function startServer(): Promise<void> {
         });
 
         if (body.sendWhatsapp !== false) {
-          const jenisLabel =
-            result.payment.paymentType === 'dp'
-              ? 'DP (Uang Muka)'
-              : result.payment.paymentType === 'cicil'
-              ? 'Cicilan'
-              : 'Pelunasan (Lunas)';
-          const statusLine =
-            result.payment.remainingAfter === 0
-              ? 'Status Tagihan: *LUNAS*'
-              : `Sisa Tagihan: *${formatRupiahServer(result.payment.remainingAfter)}*`;
-          const waMessage = [
-            `Halo ${result.payment.customerName},`,
-            `Kami telah menerima pembayaran *${jenisLabel}* (${result.payment.paymentNumber}) untuk Faktur *${result.payment.invoiceNumber}*.`,
-            `Nominal Diterima: *${formatRupiahServer(result.payment.amount)}* via ${result.payment.paymentMethod}`,
-            statusLine,
-          ].join('\n');
+          const waMessage = buildPaymentSuccessWaMessage({
+            customerName: result.payment.customerName,
+            invoiceNumber: result.payment.invoiceNumber,
+            paymentDate: result.payment.paymentDate,
+            productName: result.salesInvoice.items.map((i) => i.productName).join(', '),
+            amountPaid: result.payment.amount,
+            remainingAmount: result.payment.remainingAfter,
+            req,
+          });
 
           const waResult = await dispatchFonnteWhatsApp({
             phone: result.payment.customerPhone,
@@ -1126,11 +1419,15 @@ async function startServer(): Promise<void> {
           req.authUser!.name,
         );
 
-        const waMessage = [
-          `Halo ${order.clientName},`,
-          `Pembayaran untuk invoice *${order.invoiceNumber}* senilai *${formatRupiahServer(order.totalAmount)}* telah kami verifikasi.`,
-          `Tim *${order.businessLineName}* kini memproses pesanan *${order.productName}* Anda.`,
-        ].join('\n');
+        const waMessage = buildPaymentSuccessWaMessage({
+          customerName: order.clientName,
+          invoiceNumber: order.invoiceNumber,
+          paymentDate: order.paidAt,
+          productName: order.productName,
+          amountPaid: order.totalAmount,
+          remainingAmount: 0,
+          req,
+        });
 
         const waResult = await dispatchFonnteWhatsApp({
           phone: order.clientPhone,
@@ -1177,7 +1474,36 @@ async function startServer(): Promise<void> {
         const order = await store.updateOrderStatus(String(req.params.id), status);
 
         if (status === 'selesai') {
-          const waMessage = `Halo ${order.clientName}, pesanan *${order.productName}* (${order.invoiceNumber}) dari ${order.businessLineName} telah selesai dikerjakan. Terima kasih telah mempercayakan proyek Anda kepada Media Creative Digital.`;
+          const waMessage = [
+            `Halo *${order.clientName}*,`,
+            `Pesanan *${order.productName}* (*#${order.invoiceNumber}*) telah selesai dikerjakan. Terima kasih telah mempercayakan kebutuhan Anda kepada *Media Creative Digital*.`,
+            ``,
+            `Info & Layanan:`,
+            CS_INFO_PHONE,
+          ].join('\n');
+          const waResult = await dispatchFonnteWhatsApp({
+            phone: order.clientPhone,
+            message: waMessage,
+          });
+          await store.addNotificationLog({
+            recipientPhone: order.clientPhone,
+            recipientName: order.clientName,
+            eventType: 'order_completed',
+            invoiceNumber: order.invoiceNumber,
+            message: waMessage,
+            deliveryMode: waResult.deliveryMode,
+            status: waResult.status,
+            providerResponse: waResult.providerResponse,
+          });
+        } else if (status === 'dibatalkan') {
+          const waMessage = buildOrderCancelledWaMessage({
+            customerName: order.clientName,
+            invoiceNumber: order.invoiceNumber,
+            invoiceDate: order.createdAt,
+            productName: order.productName,
+            totalAmount: order.totalAmount,
+            req,
+          });
           const waResult = await dispatchFonnteWhatsApp({
             phone: order.clientPhone,
             message: waMessage,
@@ -1415,6 +1741,162 @@ async function startServer(): Promise<void> {
         res.json({ ok: true, cashBankAccounts });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Gagal menghapus transaksi pengeluaran.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  // ── Expense Categories (Jenis Pengeluaran — Super Admin Master) ───────────
+  app.get(
+    '/api/finance/expense-categories',
+    requireAuth,
+    requireRole(['super_admin', 'admin']),
+    async (_req: AuthenticatedRequest, res: Response) => {
+      try {
+        const expenseCategories = await store.listExpenseCategories();
+        res.json({ expenseCategories });
+      } catch {
+        res.status(500).json({ error: 'Gagal memuat master jenis pengeluaran.' });
+      }
+    },
+  );
+
+  app.post(
+    '/api/finance/expense-categories',
+    requireAuth,
+    requireRole(['super_admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = req.body as {
+          name?: string;
+          key?: string;
+          description?: string;
+          requiresVehicleDetails?: boolean;
+          isActive?: boolean;
+        };
+        const expenseCategory = await store.createExpenseCategory({
+          name: body.name || '',
+          key: body.key,
+          description: body.description,
+          requiresVehicleDetails: body.requiresVehicleDetails,
+          isActive: body.isActive,
+        });
+        res.status(201).json({ expenseCategory });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Gagal menambahkan jenis pengeluaran.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.patch(
+    '/api/finance/expense-categories/:id',
+    requireAuth,
+    requireRole(['super_admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const expenseCategory = await store.updateExpenseCategory(
+          String(req.params.id),
+          req.body,
+        );
+        res.json({ expenseCategory });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Gagal memperbarui jenis pengeluaran.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.delete(
+    '/api/finance/expense-categories/:id',
+    requireAuth,
+    requireRole(['super_admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        await store.deleteExpenseCategory(String(req.params.id));
+        res.json({ ok: true });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Gagal menghapus jenis pengeluaran.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  // ── Expense Activities (Aktivitas Pengeluaran — Super Admin Master) ────────
+  app.get(
+    '/api/finance/expense-activities',
+    requireAuth,
+    requireRole(['super_admin', 'admin']),
+    async (_req: AuthenticatedRequest, res: Response) => {
+      try {
+        const expenseActivities = await store.listExpenseActivities();
+        res.json({ expenseActivities });
+      } catch {
+        res.status(500).json({ error: 'Gagal memuat master aktivitas pengeluaran.' });
+      }
+    },
+  );
+
+  app.post(
+    '/api/finance/expense-activities',
+    requireAuth,
+    requireRole(['super_admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = req.body as {
+          title?: string;
+          categoryKey?: string;
+          hint?: string;
+          isActive?: boolean;
+        };
+        const expenseActivity = await store.createExpenseActivity({
+          title: body.title || '',
+          categoryKey: body.categoryKey || '',
+          hint: body.hint,
+          isActive: body.isActive,
+        });
+        res.status(201).json({ expenseActivity });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Gagal menambahkan aktivitas pengeluaran.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.patch(
+    '/api/finance/expense-activities/:id',
+    requireAuth,
+    requireRole(['super_admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const expenseActivity = await store.updateExpenseActivity(
+          String(req.params.id),
+          req.body,
+        );
+        res.json({ expenseActivity });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Gagal memperbarui aktivitas pengeluaran.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.delete(
+    '/api/finance/expense-activities/:id',
+    requireAuth,
+    requireRole(['super_admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        await store.deleteExpenseActivity(String(req.params.id));
+        res.json({ ok: true });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Gagal menghapus aktivitas pengeluaran.';
         res.status(400).json({ error: message });
       }
     },
@@ -2078,6 +2560,62 @@ async function startServer(): Promise<void> {
     },
   );
 
+  app.post(
+    '/api/users/import',
+    requireAuth,
+    requireRole(['super_admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = (req.body || {}) as {
+          rows?: Array<{
+            name?: string;
+            email?: string;
+            phone?: string;
+            role?: string;
+            isActive?: boolean;
+            password?: string;
+            birthPlace?: string;
+            birthDate?: string;
+            address?: Partial<UserAddress>;
+            marketBusinessLineKeys?: string[];
+            discountSetting?: Partial<UserDiscountRule>;
+            marketDiscounts?: Record<string, Partial<UserDiscountRule>>;
+            partnerCode?: string;
+            commissionRatePct?: number;
+          }>;
+          mode?: 'upsert' | 'create_only';
+          defaultPassword?: string;
+        };
+
+        if (!Array.isArray(body.rows) || body.rows.length === 0) {
+          res.status(400).json({ error: 'Data pengguna untuk diimpor kosong.' });
+          return;
+        }
+        if (body.rows.length > 1000) {
+          res.status(400).json({ error: 'Maksimal 1.000 baris pengguna per proses import.' });
+          return;
+        }
+
+        const sanitizedRows = body.rows.map((r) => ({
+          ...r,
+          phone: typeof r.phone === 'string' && r.phone.trim() ? normalizeIndoPhone(r.phone) : undefined,
+        }));
+
+        const summary = await store.importUsersBatch({
+          rows: sanitizedRows,
+          mode: body.mode === 'create_only' ? 'create_only' : 'upsert',
+          defaultPassword: body.defaultPassword,
+          actorUserId: req.authUser!.id,
+        });
+
+        res.json({ ok: true, ...summary });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal memproses import pengguna & role.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
   // ── WordPress Queinvite Partner Realtime Webhooks ──────────────────────────
   const verifyWpWebhookSecret = (req: Request, res: Response): boolean => {
     const expectedSecret = process.env.WP_WEBHOOK_SECRET?.trim() || '';
@@ -2156,17 +2694,59 @@ async function startServer(): Promise<void> {
         partnerCode: partnerCode || undefined,
       });
 
+      let notificationStatus: string = 'skipped';
+      if (!result.duplicate && result.salesInvoice) {
+        const inv = result.salesInvoice;
+        const recipientPhone = inv.customerPhone?.trim();
+        if (recipientPhone) {
+          const cashBanks = await store.listCashBankAccounts();
+          const itemsLabel = inv.items.map((i) => i.productName).join(', ');
+          const serviceLabel = inv.clientName
+            ? `${itemsLabel} (Undangan: ${inv.clientName})`
+            : itemsLabel;
+          const waMessage = buildInvoiceWaMessage({
+            customerName: inv.customerName,
+            invoiceNumber: inv.invoiceNumber,
+            invoiceDate: inv.invoiceDate,
+            dueDate: inv.dueDate,
+            productName: serviceLabel,
+            totalAmount: inv.totalAmount,
+            paymentMethodsText: formatPaymentMethodsText(cashBanks),
+            req,
+          });
+          const waResult = await dispatchFonnteWhatsApp({
+            phone: recipientPhone,
+            message: waMessage,
+          });
+          await store.addNotificationLog({
+            recipientPhone,
+            recipientName: inv.customerName,
+            eventType: 'order_created',
+            invoiceNumber: inv.invoiceNumber,
+            message: waMessage,
+            deliveryMode: waResult.deliveryMode,
+            status: waResult.status,
+            providerResponse: waResult.providerResponse,
+          });
+          notificationStatus = waResult.status;
+        } else {
+          notificationStatus = 'skipped_no_phone';
+        }
+      }
+
       res.status(result.duplicate ? 200 : 201).json({
         ok: true,
         duplicate: result.duplicate,
+        notificationStatus,
         message: result.duplicate
-          ? `Sales Order untuk Post #${wpPostId} sudah pernah dibuat (${result.salesOrder.soNumber}).`
-          : `Sales Order ${result.salesOrder.soNumber} berhasil dibuat otomatis dengan status Pending.`,
+          ? `Order & Invoice untuk Post #${wpPostId} sudah pernah dibuat (${result.salesOrder.soNumber}${result.salesInvoice ? ` / ${result.salesInvoice.invoiceNumber}` : ''}).`
+          : `Sales Order ${result.salesOrder.soNumber} langsung terkonfirmasi dan Invoice ${result.salesInvoice?.invoiceNumber || ''} berhasil diterbitkan.`,
         salesOrder: {
           id: result.salesOrder.id,
           soNumber: result.salesOrder.soNumber,
           soDate: result.salesOrder.soDate,
           status: result.salesOrder.status,
+          linkedInvoiceNumber: result.salesOrder.linkedInvoiceNumber,
           partnerCode: result.salesOrder.partnerCode,
           partnerName: result.salesOrder.partnerName,
           clientName: result.salesOrder.clientName,
@@ -2175,6 +2755,16 @@ async function startServer(): Promise<void> {
           discountAmount: result.salesOrder.discountAmount,
           totalAmount: result.salesOrder.totalAmount,
         },
+        salesInvoice: result.salesInvoice
+          ? {
+              id: result.salesInvoice.id,
+              invoiceNumber: result.salesInvoice.invoiceNumber,
+              invoiceDate: result.salesInvoice.invoiceDate,
+              dueDate: result.salesInvoice.dueDate,
+              totalAmount: result.salesInvoice.totalAmount,
+              payUrl: buildPublicPayUrl(result.salesInvoice.invoiceNumber, req),
+            }
+          : undefined,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Gagal memproses webhook WordPress.';

@@ -33,7 +33,7 @@ export type OrderStatus =
   | 'selesai'
   | 'dibatalkan';
 
-export type PaymentStatus = 'unpaid' | 'submitted' | 'dp' | 'cicil' | 'paid' | 'refunded';
+export type PaymentStatus = 'unpaid' | 'submitted' | 'dp' | 'cicil' | 'paid' | 'refunded' | 'void';
 
 export type PaymentSchemeType = 'dp' | 'cicil' | 'lunas';
 
@@ -60,12 +60,31 @@ export interface CashBankAccount {
 
 export type CommissionStatus = 'pending' | 'approved' | 'paid';
 
-export type CostCategory =
-  | 'produksi_vendor'
-  | 'infrastruktur_r2'
-  | 'marketing'
-  | 'operasional'
-  | 'kendaraan';
+export type CostCategory = string;
+
+export interface ExpenseCategoryRecord {
+  id: string;
+  code: string;
+  key: string;
+  name: string;
+  description: string;
+  requiresVehicleDetails?: boolean;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExpenseActivityRecord {
+  id: string;
+  code: string;
+  title: string;
+  categoryKey: string;
+  categoryName: string;
+  hint: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface BusinessLine {
   id: string;
@@ -100,6 +119,9 @@ export interface Product {
   demoUsername?: string;
   demoPassword?: string;
   billingScheme?: ProductBillingScheme;
+  sku?: string;
+  trackStock?: boolean;
+  stock?: number;
   isActive: boolean;
   createdAt: string;
 }
@@ -357,6 +379,13 @@ export interface SalesOrder {
   updatedAt: string;
 }
 
+export interface SalesInvoiceRestockItem {
+  productId: string;
+  productName: string;
+  sku?: string;
+  qty: number;
+}
+
 export interface SalesInvoice {
   id: string;
   invoiceNumber: string;
@@ -389,6 +418,10 @@ export interface SalesInvoice {
   paidAmount?: number;
   remainingAmount?: number;
   linkedOrderId?: string;
+  canceledAt?: string;
+  canceledBy?: string;
+  cancelReason?: string;
+  restockedItems?: SalesInvoiceRestockItem[];
   createdBy: string;
   createdAt: string;
   updatedAt: string;

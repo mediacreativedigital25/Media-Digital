@@ -212,7 +212,10 @@ export function SalesInvoiceCrud({
   );
 
   const totalFilteredValue = useMemo(
-    () => filteredInvoices.reduce((s, inv) => s + inv.totalAmount, 0),
+    () =>
+      filteredInvoices
+        .filter((inv) => inv.paymentStatus !== 'void')
+        .reduce((s, inv) => s + inv.totalAmount, 0),
     [filteredInvoices],
   );
 
@@ -863,8 +866,50 @@ export function SalesInvoiceCrud({
                 {formatDateShort(detailInvoice.dueDate)}
               </div>
             </div>
+            {detailInvoice.paymentStatus === 'void' && (
+              <>
+                <span className="hidden h-8 w-px bg-[#E6E8EC] sm:inline-block dark:bg-slate-800" />
+                <div>
+                  <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
+                    Status Tagihan
+                  </div>
+                  <div className="mt-0.5 text-xs font-semibold text-[#FF4D4F]">
+                    Dibatalkan (Void)
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </section>
+
+        {detailInvoice.paymentStatus === 'void' && (
+          <section className="rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
+            <div className="font-semibold">
+              Faktur Ini Telah Dibatalkan (Void) dan Tidak Dihitung sebagai Tagihan Aktif
+            </div>
+            <div className="mt-1 space-y-1 text-[11px]">
+              {detailInvoice.canceledAt && (
+                <div>
+                  Dibatalkan pada: {formatDateShort(detailInvoice.canceledAt.slice(0, 10))}
+                  {detailInvoice.canceledBy ? ` oleh ${detailInvoice.canceledBy}` : ''}
+                </div>
+              )}
+              {detailInvoice.cancelReason && (
+                <div>Alasan Pembatalan: {detailInvoice.cancelReason}</div>
+              )}
+              {detailInvoice.restockedItems && detailInvoice.restockedItems.length > 0 && (
+                <div>
+                  Pengembalian Stok SKU:{' '}
+                  {detailInvoice.restockedItems
+                    .map(
+                      (r) => `${r.sku ? `[${r.sku}] ` : ''}${r.productName} (+${r.qty} unit)`,
+                    )
+                    .join(', ')}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
 
         {feedback && (
           <div
@@ -1348,10 +1393,19 @@ export function SalesInvoiceCrud({
                         <button
                           type="button"
                           onClick={() => handleOpenDetailPage(inv)}
-                          className="font-mono-tabular font-bold text-[#1677FF] hover:underline"
+                          className={`font-mono-tabular font-bold hover:underline ${
+                            inv.paymentStatus === 'void'
+                              ? 'text-slate-400 line-through'
+                              : 'text-[#1677FF]'
+                          }`}
                         >
                           {inv.invoiceNumber}
                         </button>
+                        {inv.paymentStatus === 'void' && (
+                          <div className="text-[10px] font-semibold text-[#FF4D4F]">
+                            Dibatalkan (Void)
+                          </div>
+                        )}
                       </td>
                       <td className="font-mono-tabular px-4 py-3 whitespace-nowrap text-slate-600 dark:text-slate-300">
                         {formatDateShort(inv.invoiceDate)}

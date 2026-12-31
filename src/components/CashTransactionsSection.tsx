@@ -16,6 +16,7 @@ import type {
   CashBankAccount,
   CostCategory,
   CostEntry,
+  ExpenseCategoryRecord,
   ExpenseTransaction,
   InvoicePaymentRecord,
   OrderRecord,
@@ -30,6 +31,7 @@ export interface CashTransactionsSectionProps {
   orders: OrderRecord[];
   expenseTransactions: ExpenseTransaction[];
   costs: CostEntry[];
+  expenseCategories?: ExpenseCategoryRecord[];
 }
 
 export type CashTransactionDirection = 'in' | 'out';
@@ -58,6 +60,7 @@ interface UnifiedCashTransactionRow {
 
 function formatVehicleOrExpenseNotes(params: {
   category: CostCategory;
+  isVehicleCategory?: boolean;
   purchaseDate?: string;
   vehiclePlate?: string;
   fuelLiters?: number;
@@ -67,7 +70,7 @@ function formatVehicleOrExpenseNotes(params: {
   if (params.purchaseDate?.trim()) {
     parts.push(`Tgl Beli: ${formatDateShort(params.purchaseDate.trim())}`);
   }
-  if (params.category === 'kendaraan') {
+  if (params.isVehicleCategory ?? params.category === 'kendaraan') {
     if (params.vehiclePlate?.trim()) {
       parts.push(`Nopol: ${params.vehiclePlate.trim().toUpperCase()}`);
     }
@@ -87,6 +90,7 @@ export function CashTransactionsSection({
   orders,
   expenseTransactions,
   costs,
+  expenseCategories = [],
 }: CashTransactionsSectionProps) {
   const [directionFilter, setDirectionFilter] = useState<'all' | CashTransactionDirection>('all');
   const [cashBankFilter, setCashBankFilter] = useState<string>('all');
@@ -129,6 +133,22 @@ export function CashTransactionsSection({
     }
     return map;
   }, [cashBankAccounts]);
+
+  const categoryLabelMap = useMemo(() => {
+    const map: Record<string, string> = { ...COST_CATEGORY_LABELS };
+    for (const c of expenseCategories) {
+      map[c.key] = c.name;
+    }
+    return map;
+  }, [expenseCategories]);
+
+  const vehicleCategoryKeys = useMemo(() => {
+    const set = new Set<string>(['kendaraan']);
+    for (const c of expenseCategories) {
+      if (c.requiresVehicleDetails) set.add(c.key);
+    }
+    return set;
+  }, [expenseCategories]);
 
   const allTransactions = useMemo<UnifiedCashTransactionRow[]>(() => {
     const rows: UnifiedCashTransactionRow[] = [];
@@ -207,6 +227,7 @@ export function CashTransactionsSection({
         const matchedAcc = item.cashBankAccountId ? accountById.get(item.cashBankAccountId) : undefined;
         const formattedNotes = formatVehicleOrExpenseNotes({
           category: item.category,
+          isVehicleCategory: vehicleCategoryKeys.has(item.category),
           purchaseDate: item.purchaseDate,
           vehiclePlate: item.vehiclePlate,
           fuelLiters: item.fuelLiters,
@@ -219,10 +240,10 @@ export function CashTransactionsSection({
           date: tx.transactionDate,
           sortTimestamp: tx.approvedAt || tx.createdAt || `${tx.transactionDate}T00:00:00Z`,
           code: tx.code,
-          referenceCode: COST_CATEGORY_LABELS[item.category] || item.category,
+          referenceCode: categoryLabelMap[item.category] || item.category,
           sourceLabel: 'Pengeluaran',
           title: item.activity,
-          categoryLabel: COST_CATEGORY_LABELS[item.category] || item.category,
+          categoryLabel: categoryLabelMap[item.category] || item.category,
           partyName: item.userName,
           businessLineName: item.businessLineName,
           cashBankAccountId: item.cashBankAccountId,
@@ -248,10 +269,10 @@ export function CashTransactionsSection({
         date: c.expenseDate,
         sortTimestamp: c.createdAt || `${c.expenseDate}T00:00:00Z`,
         code: c.invoiceNumber || c.id.toUpperCase(),
-        referenceCode: COST_CATEGORY_LABELS[c.category] || c.category,
+        referenceCode: categoryLabelMap[c.category] || c.category,
         sourceLabel: 'Keuangan & Cost',
         title: c.title,
-        categoryLabel: COST_CATEGORY_LABELS[c.category] || c.category,
+        categoryLabel: categoryLabelMap[c.category] || c.category,
         partyName: c.recordedBy,
         businessLineName: c.businessLineName,
         cashBankAccountId: c.cashBankAccountId,

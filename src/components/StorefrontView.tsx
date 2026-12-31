@@ -187,6 +187,22 @@ const WHATSAPP_NUMBER_DISPLAY = '085158636606';
 const WHATSAPP_CONSULT_URL =
   'https://wa.me/6285158636606?text=Halo%20Media%20Creative%20Digital%2C%20saya%20tertarik%20dengan%20produk%20dan%20layanan%20yang%20ditawarkan.%20Saya%20ingin%20mendapatkan%20informasi%20dan%20konsultasi%20lebih%20lanjut.';
 
+interface PublicSalesInvoiceSummary {
+  invoiceNumber: string;
+  invoiceDate: string;
+  dueDate: string;
+  paidAmount: number;
+  remainingAmount: number;
+  paymentStatus: string;
+  cancelReason?: string;
+  items?: Array<{
+    productName: string;
+    qty: number;
+    unitPrice: number;
+    subtotal: number;
+  }>;
+}
+
 interface StorefrontViewProps {
   businessLines: BusinessLine[];
   products: Product[];
@@ -196,6 +212,8 @@ interface StorefrontViewProps {
   currentUser: PublicUser | null;
   authToken: string | null;
   isDark?: boolean;
+  initialInvoiceNumber?: string;
+  onPublicInvoiceChange?: (invoiceNumber?: string) => void;
   onToggleTheme?: () => void;
   onOpenLogin: () => void;
   onEnterPortal: () => void;
@@ -212,6 +230,8 @@ export function StorefrontView({
   currentUser,
   authToken,
   isDark = false,
+  initialInvoiceNumber,
+  onPublicInvoiceChange,
   onToggleTheme,
   onOpenLogin,
   onEnterPortal,
@@ -338,6 +358,8 @@ export function StorefrontView({
 
   // Active Invoice modal state (either newly created or searched)
   const [issuedOrder, setIssuedOrder] = useState<OrderRecord | null>(null);
+  const [issuedSalesSummary, setIssuedSalesSummary] =
+    useState<PublicSalesInvoiceSummary | null>(null);
   const [issuedWaLog, setIssuedWaLog] = useState<NotificationLog | null>(null);
 
   // Invoice lookup modal
@@ -352,6 +374,65 @@ export function StorefrontView({
   const [proofMessage, setProofMessage] = useState('');
   const [methodDropdownOpen, setMethodDropdownOpen] = useState(false);
   const methodDropdownRef = useRef<HTMLDivElement>(null);
+
+  const prevInitialInvoiceRef = useRef<string | undefined>(undefined);
+  const issuedOrderInvoiceRef = useRef<string | undefined>(undefined);
+  issuedOrderInvoiceRef.current = issuedOrder?.invoiceNumber;
+
+  useEffect(() => {
+    const targetInv = initialInvoiceNumber?.trim();
+    const prevTarget = prevInitialInvoiceRef.current;
+    prevInitialInvoiceRef.current = targetInv;
+
+    if (!targetInv) {
+      if (prevTarget) {
+        setLookupOpen(false);
+        setIssuedOrder(null);
+        setIssuedSalesSummary(null);
+      }
+      return;
+    }
+
+    if (
+      issuedOrderInvoiceRef.current &&
+      issuedOrderInvoiceRef.current.toUpperCase() === targetInv.toUpperCase()
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    setLookupInvoice(targetInv);
+    setLookupError('');
+
+    if (authToken) {
+      setLookupLoading(true);
+      apiFetch<{ order: OrderRecord; salesInvoiceSummary?: PublicSalesInvoiceSummary }>(
+        `/api/public/invoices/${encodeURIComponent(targetInv)}`,
+        { token: authToken },
+      )
+        .then((res) => {
+          if (cancelled) return;
+          setLookupOpen(false);
+          setIssuedOrder(res.order);
+          setIssuedSalesSummary(res.salesInvoiceSummary ?? null);
+          setIssuedWaLog(null);
+          setProofMessage('');
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setLookupOpen(true);
+        })
+        .finally(() => {
+          if (!cancelled) setLookupLoading(false);
+        });
+    } else {
+      setLookupOpen(true);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialInvoiceNumber, authToken]);
 
   useEffect(() => {
     if (!methodDropdownOpen) return;
@@ -451,8 +532,10 @@ export function StorefrontView({
       );
       setActiveProduct(null);
       setIssuedOrder(res.order);
+      setIssuedSalesSummary(null);
       setIssuedWaLog(res.notificationLog);
       setProofMessage('');
+      onPublicInvoiceChange?.(res.order.invoiceNumber);
     } catch (err) {
       setCheckoutError(err instanceof Error ? err.message : 'Gagal membuat pesanan.');
     } finally {
@@ -467,14 +550,19 @@ export function StorefrontView({
     try {
       const params = new URLSearchParams();
       if (lookupPhone.trim()) params.set('phone', lookupPhone.trim());
-      const res = await apiFetch<{ order: OrderRecord }>(
+      const res = await apiFetch<{
+        order: OrderRecord;
+        salesInvoiceSummary?: PublicSalesInvoiceSummary;
+      }>(
         `/api/public/invoices/${encodeURIComponent(lookupInvoice.trim())}?${params.toString()}`,
         { token: authToken },
       );
       setLookupOpen(false);
       setIssuedOrder(res.order);
+      setIssuedSalesSummary(res.salesInvoiceSummary ?? null);
       setIssuedWaLog(null);
       setProofMessage('');
+      onPublicInvoiceChange?.(res.order.invoiceNumber);
     } catch (err) {
       setLookupError(err instanceof Error ? err.message : 'Invoice tidak ditemukan.');
     } finally {
@@ -1970,15 +2058,21 @@ export function StorefrontView({
         >
           <div className="w-full max-w-md rounded-xl border border-[#E6E8EC] bg-white p-6 shadow-xl dark:border-slate-700 dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-[#E6E8EC] pb-3 dark:border-slate-800">
-              <h3 className="font-display text-lg font-semibold">Lacak Invoice &amp; Pembayaran</h3>
+              <h3 className="font-display text-lg font-semibold">Cek Tagihan &amp; Bayar</h3>
               <button
                 type="button"
-                onClick={() => setLookupOpen(false)}
+                onClick={() => {
+                  setLookupOpen(false);
+                  if (initialInvoiceNumber) onPublicInvoiceChange?.(undefined);
+                }}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
+            <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+              Masukkan nomor WhatsApp pemesan untuk melihat rincian tagihan, metode pembayaran, dan unggah bukti transfer tanpa perlu login.
+            </p>
             <form onSubmit={handleLookupInvoice} className="mt-4 space-y-3.5">
               {lookupError && (
                 <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
@@ -1994,7 +2088,7 @@ export function StorefrontView({
                   required
                   value={lookupInvoice}
                   onChange={(e) => setLookupInvoice(e.target.value)}
-                  placeholder="Contoh: INV-QI-202612-007"
+                  placeholder="Contoh: IN2026120001 atau INV-QI-202612-007"
                   className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-sm uppercase focus:border-[#1677FF] focus:outline-none dark:border-slate-700 dark:bg-slate-800"
                 />
               </div>
@@ -2005,6 +2099,7 @@ export function StorefrontView({
                 <input
                   type="tel"
                   required
+                  autoFocus={Boolean(initialInvoiceNumber)}
                   value={lookupPhone}
                   onChange={(e) => setLookupPhone(e.target.value)}
                   placeholder="087811229900"
@@ -2016,7 +2111,7 @@ export function StorefrontView({
                 disabled={lookupLoading}
                 className="w-full rounded-lg bg-[#1677FF] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0958D9] disabled:opacity-60"
               >
-                {lookupLoading ? 'Mencari...' : 'Buka Rincian Invoice'}
+                {lookupLoading ? 'Membuka Tagihan...' : 'Buka Rincian Tagihan & Bayar'}
               </button>
             </form>
           </div>
@@ -2041,6 +2136,7 @@ export function StorefrontView({
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
                   Diterbitkan {formatDateTime(issuedOrder.createdAt)}
+                  {issuedSalesSummary?.dueDate ? ` · Jatuh tempo ${issuedSalesSummary.dueDate}` : ''}
                 </p>
               </div>
               <div className="no-print flex items-center gap-2">
@@ -2054,7 +2150,11 @@ export function StorefrontView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIssuedOrder(null)}
+                  onClick={() => {
+                    setIssuedOrder(null);
+                    setIssuedSalesSummary(null);
+                    onPublicInvoiceChange?.(undefined);
+                  }}
                   className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                 >
                   <X className="h-4 w-4" />
@@ -2076,24 +2176,54 @@ export function StorefrontView({
                 </div>
               </div>
               <div className="rounded-lg border border-[#E6E8EC] p-3.5 dark:border-slate-800">
-                <div className="text-slate-400">Status Pembayaran &amp; Pengerjaan</div>
+                <div className="text-slate-400">Status Tagihan &amp; Pembayaran</div>
                 <div className="mt-1 text-sm font-semibold text-[#1D2129] dark:text-white">
-                  {issuedOrder.paymentStatus === 'paid'
-                    ? 'Lunas Terverifikasi'
-                    : issuedOrder.paymentStatus === 'submitted'
-                      ? 'Menunggu Verifikasi Admin'
-                      : 'Menunggu Pembayaran'}
+                  {issuedOrder.paymentStatus === 'void' || issuedOrder.orderStatus === 'dibatalkan'
+                    ? 'Dibatalkan (Void)'
+                    : issuedOrder.paymentStatus === 'paid'
+                      ? 'Lunas ✅'
+                      : issuedOrder.paymentStatus === 'dp' || issuedOrder.paymentStatus === 'cicil'
+                        ? 'Pembayaran Sebagian (DP / Cicil)'
+                        : issuedOrder.paymentStatus === 'submitted'
+                          ? 'Menunggu Verifikasi Admin'
+                          : 'Menunggu Pembayaran'}
                 </div>
-                <div className="mt-1 text-slate-600 dark:text-slate-300">
-                  Lini Bisnis: {issuedOrder.businessLineName}
-                </div>
+                {issuedSalesSummary && issuedSalesSummary.paidAmount > 0 && (
+                  <div className="mt-1 space-y-0.5 text-slate-600 dark:text-slate-300">
+                    <div>
+                      Sudah dibayar:{' '}
+                      <span className="font-mono-tabular font-semibold text-emerald-600 dark:text-emerald-400">
+                        {formatRupiah(issuedSalesSummary.paidAmount)}
+                      </span>
+                    </div>
+                    {issuedSalesSummary.remainingAmount > 0 && (
+                      <div>
+                        Sisa tagihan:{' '}
+                        <span className="font-mono-tabular font-semibold text-amber-600 dark:text-amber-400">
+                          {formatRupiah(issuedSalesSummary.remainingAmount)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {issuedOrder.partnerCode && (
-                  <div className="mt-0.5 text-slate-500">
+                  <div className="mt-1 text-slate-500">
                     Kode Partner: {issuedOrder.partnerCode}
                   </div>
                 )}
               </div>
             </div>
+
+            {(issuedOrder.paymentStatus === 'void' || issuedOrder.orderStatus === 'dibatalkan') && (
+              <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
+                <div className="font-semibold">Pesanan / Invoice Dibatalkan</div>
+                <p className="mt-0.5">
+                  {issuedSalesSummary?.cancelReason
+                    ? `Keterangan: ${issuedSalesSummary.cancelReason}`
+                    : 'Pesanan ini telah dibatalkan. Hubungi Info & Layanan 085158636606 jika memerlukan bantuan.'}
+                </p>
+              </div>
+            )}
 
             <div className="mt-4 overflow-hidden rounded-lg border border-[#E6E8EC] dark:border-slate-800">
               <table className="w-full text-left text-xs">
@@ -2106,25 +2236,44 @@ export function StorefrontView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E6E8EC] dark:divide-slate-800">
-                  <tr>
-                    <td className="px-4 py-3">
-                      <div className="font-medium text-[#1D2129] dark:text-white">
-                        {issuedOrder.productName}
-                      </div>
-                      {issuedOrder.notes && (
-                        <div className="mt-0.5 text-slate-500">{issuedOrder.notes}</div>
-                      )}
-                    </td>
-                    <td className="font-mono-tabular px-4 py-3 text-right">
-                      {issuedOrder.quantity}
-                    </td>
-                    <td className="font-mono-tabular px-4 py-3 text-right">
-                      {formatRupiah(issuedOrder.unitPrice)}
-                    </td>
-                    <td className="font-mono-tabular px-4 py-3 text-right font-semibold">
-                      {formatRupiah(issuedOrder.totalAmount)}
-                    </td>
-                  </tr>
+                  {issuedSalesSummary?.items && issuedSalesSummary.items.length > 0 ? (
+                    issuedSalesSummary.items.map((item, idx) => (
+                      <tr key={`${item.productName}-${idx}`}>
+                        <td className="px-4 py-3">
+                          <div className="font-medium text-[#1D2129] dark:text-white">
+                            {item.productName}
+                          </div>
+                        </td>
+                        <td className="font-mono-tabular px-4 py-3 text-right">{item.qty}</td>
+                        <td className="font-mono-tabular px-4 py-3 text-right">
+                          {formatRupiah(item.unitPrice)}
+                        </td>
+                        <td className="font-mono-tabular px-4 py-3 text-right font-semibold">
+                          {formatRupiah(item.subtotal)}
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-[#1D2129] dark:text-white">
+                          {issuedOrder.productName}
+                        </div>
+                        {issuedOrder.notes && (
+                          <div className="mt-0.5 text-slate-500">{issuedOrder.notes}</div>
+                        )}
+                      </td>
+                      <td className="font-mono-tabular px-4 py-3 text-right">
+                        {issuedOrder.quantity}
+                      </td>
+                      <td className="font-mono-tabular px-4 py-3 text-right">
+                        {formatRupiah(issuedOrder.unitPrice)}
+                      </td>
+                      <td className="font-mono-tabular px-4 py-3 text-right font-semibold">
+                        {formatRupiah(issuedOrder.totalAmount)}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -2140,7 +2289,13 @@ export function StorefrontView({
               </div>
             )}
 
-            {issuedOrder.paymentStatus !== 'paid' && (() => {
+            {issuedOrder.paymentStatus !== 'paid' &&
+              issuedOrder.paymentStatus !== 'void' &&
+              issuedOrder.orderStatus !== 'dibatalkan' && (() => {
+              const payableAmount =
+                issuedSalesSummary && issuedSalesSummary.remainingAmount > 0
+                  ? issuedSalesSummary.remainingAmount
+                  : issuedOrder.totalAmount;
               const matchedOrderMethod = issuedOrder.paymentMethodId
                 ? catalogPaymentMethods.find((m) => m.id === issuedOrder.paymentMethodId) ??
                   paymentMethods.find((m) => m.id === issuedOrder.paymentMethodId)
@@ -2242,7 +2397,7 @@ export function StorefrontView({
                                 className="h-44 w-44 rounded-md border border-[#E6E8EC] bg-white object-contain p-1.5 dark:border-slate-700"
                               />
                               <div className="mt-1.5 text-[10px] text-slate-500">
-                                Nominal: {formatRupiah(issuedOrder.totalAmount)}
+                                Nominal: {formatRupiah(payableAmount)}
                               </div>
                             </div>
                           ))}

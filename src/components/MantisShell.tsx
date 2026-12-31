@@ -10,12 +10,14 @@ import {
   FileBarChart2,
   FilePlus2,
   FileSpreadsheet,
+  FileX2,
   FolderOpen,
   Handshake,
   Image as ImageIcon,
   Landmark,
   Layers,
   LayoutDashboard,
+  ListChecks,
   Menu,
   MessageSquare,
   Moon,
@@ -27,6 +29,7 @@ import {
   Store,
   Sun,
   Tag,
+  Tags,
   TrendingUp,
   Users,
   Wallet,
@@ -39,6 +42,7 @@ export type PortalSection =
   | 'sales_order_create'
   | 'sales_orders'
   | 'invoices'
+  | 'invoice_cancellations'
   | 'billing_list'
   | 'receive_payment'
   | 'orders'
@@ -46,6 +50,8 @@ export type PortalSection =
   | 'product_categories'
   | 'finance'
   | 'expenses'
+  | 'expense_categories'
+  | 'expense_activities'
   | 'cash_bank'
   | 'cash_transactions'
   | 'commissions'
@@ -88,6 +94,12 @@ const PENJUALAN_SUBITEMS: NavItem[] = [
     label: 'Faktur & Invoice',
     roles: ['super_admin', 'admin', 'partner', 'client'],
     icon: Receipt,
+  },
+  {
+    id: 'invoice_cancellations',
+    label: 'Pembatalan Invoice',
+    roles: ['super_admin', 'admin'],
+    icon: FileX2,
   },
 ];
 
@@ -133,6 +145,18 @@ const KEUANGAN_SUBITEMS: NavItem[] = [
     label: 'Pengeluaran',
     roles: ['super_admin', 'admin'],
     icon: ReceiptText,
+  },
+  {
+    id: 'expense_categories',
+    label: 'Jenis Pengeluaran',
+    roles: ['super_admin'],
+    icon: Tags,
+  },
+  {
+    id: 'expense_activities',
+    label: 'Aktivitas',
+    roles: ['super_admin'],
+    icon: ListChecks,
   },
   {
     id: 'cash_transactions',
@@ -230,6 +254,7 @@ const PENJUALAN_IDS = new Set<PortalSection>([
   'sales_order_create',
   'sales_orders',
   'invoices',
+  'invoice_cancellations',
 ]);
 
 const PEMBAYARAN_IDS = new Set<PortalSection>(['billing_list', 'receive_payment']);
@@ -237,6 +262,8 @@ const PRODUK_IDS = new Set<PortalSection>(['business_lines', 'products', 'produc
 const KEUANGAN_IDS = new Set<PortalSection>([
   'finance',
   'expenses',
+  'expense_categories',
+  'expense_activities',
   'cash_bank',
   'cash_transactions',
   'commissions',

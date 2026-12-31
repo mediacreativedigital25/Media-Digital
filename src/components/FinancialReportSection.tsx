@@ -32,6 +32,7 @@ import type {
   CommissionRecord,
   CostCategory,
   CostEntry,
+  ExpenseCategoryRecord,
   ExpenseTransaction,
   InvoicePaymentRecord,
   OrderRecord,
@@ -52,6 +53,7 @@ export interface FinancialReportSectionProps {
   expenseTransactions: ExpenseTransaction[];
   costs: CostEntry[];
   commissions: CommissionRecord[];
+  expenseCategories?: ExpenseCategoryRecord[];
 }
 
 const ORDERED_COST_CATEGORIES: CostCategory[] = [
@@ -72,6 +74,7 @@ export function FinancialReportSection({
   expenseTransactions,
   costs,
   commissions,
+  expenseCategories = [],
 }: FinancialReportSectionProps) {
   const [monthFilter, setMonthFilter] = useState<string>('all');
   const [lineFilter, setLineFilter] = useState<'all' | BusinessLineKey | 'holding'>('all');
@@ -159,6 +162,9 @@ export function FinancialReportSection({
       const inv =
         invoiceById.get(p.invoiceId) ??
         invoiceByNumber.get(p.invoiceNumber.trim().toUpperCase());
+      if (inv && (inv.paymentStatus === 'void' || inv.paymentStatus === 'refunded')) {
+        continue;
+      }
       const matchedAcc = accountByNameLower.get((p.paymentMethod || '').trim().toLowerCase());
 
       if (inv && inv.items.length > 0) {
@@ -242,7 +248,7 @@ export function FinancialReportSection({
     }
 
     for (const ord of orders) {
-      if (ord.paymentStatus !== 'paid') continue;
+      if (ord.paymentStatus !== 'paid' || ord.orderStatus === 'dibatalkan') continue;
       if (coveredInvoices.has(ord.invoiceNumber.trim().toUpperCase())) continue;
       if (lineFilter !== 'all' && ord.businessLineKey !== lineFilter) continue;
       const paidDate = (ord.paidAt || ord.createdAt).slice(0, 10);
@@ -465,7 +471,13 @@ export function FinancialReportSection({
     let total = 0;
     const invoiceIds = new Set<string>();
     for (const inv of salesInvoices) {
-      if (inv.paymentStatus === 'paid' || inv.paymentStatus === 'refunded') continue;
+      if (
+        inv.paymentStatus === 'paid' ||
+        inv.paymentStatus === 'refunded' ||
+        inv.paymentStatus === 'void'
+      ) {
+        continue;
+      }
       const paid = Math.max(0, inv.paidAmount ?? 0);
       const remaining = Math.max(0, inv.remainingAmount ?? inv.totalAmount - paid);
       if (remaining <= 0) continue;
@@ -535,13 +547,25 @@ export function FinancialReportSection({
     [cashBankAccounts],
   );
 
+  const categoryLabelMap = useMemo(() => {
+    const map: Record<string, string> = { ...COST_CATEGORY_LABELS };
+    for (const c of expenseCategories) {
+      map[c.key] = c.name;
+    }
+    return map;
+  }, [expenseCategories]);
+
   // Category breakdown
   const byCategory = useMemo(() => {
     const map = new Map<CostCategory, { category: CostCategory; label: string; count: number; amount: number }>();
-    for (const cat of ORDERED_COST_CATEGORIES) {
+    const seedKeys =
+      expenseCategories.length > 0
+        ? expenseCategories.filter((c) => c.isActive).map((c) => c.key)
+        : ORDERED_COST_CATEGORIES;
+    for (const cat of seedKeys) {
       map.set(cat, {
         category: cat,
-        label: COST_CATEGORY_LABELS[cat] || cat,
+        label: categoryLabelMap[cat] || cat,
         count: 0,
         amount: 0,
       });
@@ -549,7 +573,7 @@ export function FinancialReportSection({
     for (const row of outflowStats.approvedRows) {
       const item = map.get(row.category) ?? {
         category: row.category,
-        label: COST_CATEGORY_LABELS[row.category] || row.category,
+        label: categoryLabelMap[row.category] || row.category,
         count: 0,
         amount: 0,
       };
@@ -558,7 +582,7 @@ export function FinancialReportSection({
       map.set(row.category, item);
     }
     return Array.from(map.values());
-  }, [outflowStats.approvedRows]);
+  }, [outflowStats.approvedRows, expenseCategories, categoryLabelMap]);
 
   const totals = useMemo(() => {
     const revenue = inflowEntries.reduce((s, r) => s + r.amount, 0);

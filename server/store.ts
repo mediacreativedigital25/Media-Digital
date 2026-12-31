@@ -11,6 +11,8 @@ import type {
   CommissionRecord,
   CostCategory,
   CostEntry,
+  ExpenseActivityRecord,
+  ExpenseCategoryRecord,
   ExpenseItem,
   ExpenseStatus,
   ExpenseTransaction,
@@ -27,6 +29,7 @@ import type {
   ProductCategory,
   PublicUser,
   SalesInvoice,
+  SalesInvoiceRestockItem,
   SalesOrder,
   SalesOrderItem,
   SalesOrderStatus,
@@ -104,6 +107,240 @@ function deriveCategoriesFromProducts(products: Product[]): {
 
   return { categories, nextCounter: seq };
 }
+
+function slugifyExpenseKey(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+const DEFAULT_EXPENSE_CATEGORIES: ExpenseCategoryRecord[] = [
+  {
+    id: 'expcat-operasional',
+    code: 'JNS001',
+    key: 'operasional',
+    name: 'Operasional Umum',
+    description: 'Listrik, internet kantor, ATK, transport, kurir, konsumsi rapat & tim',
+    requiresVehicleDetails: false,
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expcat-infrastruktur_r2',
+    code: 'JNS002',
+    key: 'infrastruktur_r2',
+    name: 'Infrastruktur / R2 / Cloud',
+    description: 'Server VPS, Cloudflare R2 storage, domain, SSL, lisensi software & API',
+    requiresVehicleDetails: false,
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expcat-produksi_vendor',
+    code: 'JNS003',
+    key: 'produksi_vendor',
+    name: 'Produksi / Vendor',
+    description: 'Fee freelancer, jasa produksi, cetak materi, subkontraktor pihak ketiga',
+    requiresVehicleDetails: false,
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expcat-marketing',
+    code: 'JNS004',
+    key: 'marketing',
+    name: 'Marketing & Iklan',
+    description: 'Top up Meta Ads, Google Ads, TikTok Ads, KOL, materi kampanye promosi',
+    requiresVehicleDetails: false,
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expcat-kendaraan',
+    code: 'JNS005',
+    key: 'kendaraan',
+    name: 'Kendaraan',
+    description: 'Pembelian BBM (bensin/solar), servis kendaraan, ganti oli, tol, parkir, & pajak',
+    requiresVehicleDetails: true,
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+];
+
+const DEFAULT_EXPENSE_ACTIVITIES: ExpenseActivityRecord[] = [
+  {
+    id: 'expact-001',
+    code: 'AKT001',
+    title: 'Langganan Cloudflare R2 Storage',
+    categoryKey: 'infrastruktur_r2',
+    categoryName: 'Infrastruktur / R2 / Cloud',
+    hint: 'Biaya penyimpanan media & aset bulanan',
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expact-002',
+    code: 'AKT002',
+    title: 'Sewa Server VPS & Cloud Hosting',
+    categoryKey: 'infrastruktur_r2',
+    categoryName: 'Infrastruktur / R2 / Cloud',
+    hint: 'Infrastruktur server aplikasi & database',
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expact-003',
+    code: 'AKT003',
+    title: 'Perpanjangan Domain & SSL',
+    categoryKey: 'infrastruktur_r2',
+    categoryName: 'Infrastruktur / R2 / Cloud',
+    hint: 'Registrasi atau perpanjangan domain klien/internal',
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expact-004',
+    code: 'AKT004',
+    title: 'Langganan API & Layanan SaaS (Fonnte / AI)',
+    categoryKey: 'infrastruktur_r2',
+    categoryName: 'Infrastruktur / R2 / Cloud',
+    hint: 'Gateway WhatsApp, API pihak ketiga, atau tool kerja',
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expact-005',
+    code: 'AKT005',
+    title: 'Tagihan Internet & Listrik Kantor',
+    categoryKey: 'operasional',
+    categoryName: 'Operasional Umum',
+    hint: 'Utilitas rutin operasional kantor',
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expact-006',
+    code: 'AKT006',
+    title: 'Pembelian ATK & Perlengkapan Kantor',
+    categoryKey: 'operasional',
+    categoryName: 'Operasional Umum',
+    hint: 'Alat tulis, kertas, tinta printer, dan perlengkapan kerja',
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expact-007',
+    code: 'AKT007',
+    title: 'Biaya Transport, Bensin & Kurir',
+    categoryKey: 'operasional',
+    categoryName: 'Operasional Umum',
+    hint: 'Pengiriman dokumen/barang atau perjalanan dinas',
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expact-008',
+    code: 'AKT008',
+    title: 'Konsumsi Rapat & Operasional Tim',
+    categoryKey: 'operasional',
+    categoryName: 'Operasional Umum',
+    hint: 'Makan siang tim, jamuan tamu, atau rapat proyek',
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expact-009',
+    code: 'AKT009',
+    title: 'Pembayaran Fee Freelancer / Talent',
+    categoryKey: 'produksi_vendor',
+    categoryName: 'Produksi / Vendor',
+    hint: 'Honor desainer, developer, video editor, atau penulis',
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expact-010',
+    code: 'AKT010',
+    title: 'Biaya Vendor Cetak & Produksi',
+    categoryKey: 'produksi_vendor',
+    categoryName: 'Produksi / Vendor',
+    hint: 'Vendor percetakan, merchandise, atau produksi proyek',
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expact-011',
+    code: 'AKT011',
+    title: 'Top Up Saldo Iklan Meta / Instagram Ads',
+    categoryKey: 'marketing',
+    categoryName: 'Marketing & Iklan',
+    hint: 'Anggaran kampanye iklan berbayar Meta',
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expact-012',
+    code: 'AKT012',
+    title: 'Top Up Saldo Iklan Google / TikTok Ads',
+    categoryKey: 'marketing',
+    categoryName: 'Marketing & Iklan',
+    hint: 'Anggaran kampanye pencarian & video berbayar',
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expact-013',
+    code: 'AKT013',
+    title: 'Pengisian BBM / Bahan Bakar Kendaraan',
+    categoryKey: 'kendaraan',
+    categoryName: 'Kendaraan',
+    hint: 'Pembelian bensin atau solar kendaraan operasional',
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expact-014',
+    code: 'AKT014',
+    title: 'Servis & Perawatan Kendaraan',
+    categoryKey: 'kendaraan',
+    categoryName: 'Kendaraan',
+    hint: 'Servis berkala, ganti oli, ban, atau perbaikan kendaraan',
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+  {
+    id: 'expact-015',
+    code: 'AKT015',
+    title: 'Biaya Tol, Parkir & Operasional Jalan',
+    categoryKey: 'kendaraan',
+    categoryName: 'Kendaraan',
+    hint: 'Saldo e-toll, parkir lapangan, atau retribusi perjalanan',
+    isActive: true,
+    createdAt: '2026-10-01T08:00:00.000Z',
+    updatedAt: '2026-10-01T08:00:00.000Z',
+  },
+];
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STORE_FILE = path.resolve(DATA_DIR, 'mcd-store.json');
@@ -545,6 +782,8 @@ function buildInitialState(): StoreState {
     invoicePayments: [],
     cashBankAccounts,
     costs,
+    expenseCategories: DEFAULT_EXPENSE_CATEGORIES.map((c) => ({ ...c })),
+    expenseActivities: DEFAULT_EXPENSE_ACTIVITIES.map((a) => ({ ...a })),
     expenseTransactions: [],
     commissions,
     salesTargets: [],
@@ -556,6 +795,8 @@ function buildInitialState(): StoreState {
     paymentCounter: 1,
     cashBankCounter: 5,
     productCategoryCounter,
+    expenseCategoryCounter: DEFAULT_EXPENSE_CATEGORIES.length + 1,
+    expenseActivityCounter: DEFAULT_EXPENSE_ACTIVITIES.length + 1,
   };
 }
 
@@ -668,6 +909,24 @@ class StoreRepository {
     }
     if (!Array.isArray(next.expenseTransactions)) {
       next.expenseTransactions = [];
+      patched = true;
+    }
+    if (!Array.isArray(next.expenseCategories) || next.expenseCategories.length === 0) {
+      next.expenseCategories = DEFAULT_EXPENSE_CATEGORIES.map((c) => ({ ...c }));
+      next.expenseCategoryCounter = DEFAULT_EXPENSE_CATEGORIES.length + 1;
+      patched = true;
+    }
+    if (typeof next.expenseCategoryCounter !== 'number' || next.expenseCategoryCounter < 1) {
+      next.expenseCategoryCounter = (next.expenseCategories?.length || 0) + 1;
+      patched = true;
+    }
+    if (!Array.isArray(next.expenseActivities) || next.expenseActivities.length === 0) {
+      next.expenseActivities = DEFAULT_EXPENSE_ACTIVITIES.map((a) => ({ ...a }));
+      next.expenseActivityCounter = DEFAULT_EXPENSE_ACTIVITIES.length + 1;
+      patched = true;
+    }
+    if (typeof next.expenseActivityCounter !== 'number' || next.expenseActivityCounter < 1) {
+      next.expenseActivityCounter = (next.expenseActivities?.length || 0) + 1;
       patched = true;
     }
     if (!Array.isArray(next.salesTargets)) {
@@ -1548,6 +1807,250 @@ class StoreRepository {
     return this.toPublicUser(user);
   }
 
+  public async importUsersBatch(input: {
+    rows: Array<{
+      name?: string;
+      email?: string;
+      phone?: string;
+      role?: string;
+      isActive?: boolean;
+      password?: string;
+      birthPlace?: string;
+      birthDate?: string;
+      address?: Partial<UserAddress>;
+      marketBusinessLineKeys?: string[];
+      discountSetting?: Partial<UserDiscountRule>;
+      marketDiscounts?: Record<string, Partial<UserDiscountRule>>;
+      partnerCode?: string;
+      commissionRatePct?: number;
+    }>;
+    mode?: 'upsert' | 'create_only';
+    defaultPassword?: string;
+    actorUserId?: string;
+  }): Promise<{
+    createdCount: number;
+    updatedCount: number;
+    skippedCount: number;
+    errors: Array<{ rowNumber: number; email: string; reason: string }>;
+  }> {
+    await this.init();
+    const mode = input.mode === 'create_only' ? 'create_only' : 'upsert';
+    const validLineKeys = new Set(this.state.businessLines.map((b) => b.key));
+    const cleanDefaultPassword =
+      typeof input.defaultPassword === 'string' && input.defaultPassword.trim().length >= 6
+        ? input.defaultPassword.trim()
+        : undefined;
+
+    const parseRole = (raw?: string): UserRole | null => {
+      const val = (raw || '').trim().toLowerCase().replace(/[\s_-]+/g, '_');
+      if (!val) return null;
+      if (val === 'super_admin' || val === 'superadmin') return 'super_admin';
+      if (val === 'admin' || val === 'admin_operasional' || val === 'administrator') return 'admin';
+      if (val === 'partner' || val === 'partner_reseller' || val === 'reseller') return 'partner';
+      if (val === 'client' || val === 'klien' || val === 'pelanggan' || val === 'customer') return 'client';
+      return null;
+    };
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+    const errors: Array<{ rowNumber: number; email: string; reason: string }> = [];
+    const nowIso = new Date().toISOString();
+
+    for (let idx = 0; idx < input.rows.length; idx += 1) {
+      const row = input.rows[idx];
+      const rowNumber = idx + 1;
+      const cleanEmail = (row.email || '').trim().toLowerCase();
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        errors.push({
+          rowNumber,
+          email: row.email || '-',
+          reason: 'Email kosong atau format tidak valid.',
+        });
+        continue;
+      }
+
+      const rawRoleStr = (row.role || '').trim();
+      const normalizedRole = rawRoleStr ? parseRole(rawRoleStr) : undefined;
+      if (rawRoleStr && !normalizedRole) {
+        errors.push({
+          rowNumber,
+          email: cleanEmail,
+          reason: `Role "${rawRoleStr}" tidak valid (gunakan super_admin, admin, partner, atau client).`,
+        });
+        continue;
+      }
+
+      const existing = this.state.users.find((u) => u.email.toLowerCase() === cleanEmail);
+      const cleanPartnerCode = row.partnerCode?.trim().toUpperCase();
+
+      if (existing) {
+        if (mode === 'create_only') {
+          skippedCount += 1;
+          continue;
+        }
+
+        if (
+          input.actorUserId &&
+          existing.id === input.actorUserId &&
+          ((normalizedRole && normalizedRole !== 'super_admin') || row.isActive === false)
+        ) {
+          errors.push({
+            rowNumber,
+            email: cleanEmail,
+            reason: 'Tidak dapat menurunkan role atau menonaktifkan akun Super Admin yang sedang aktif digunakan.',
+          });
+          continue;
+        }
+
+        if (
+          cleanPartnerCode &&
+          this.state.users.some(
+            (u) => u.id !== existing.id && u.partnerCode?.toUpperCase() === cleanPartnerCode,
+          )
+        ) {
+          errors.push({
+            rowNumber,
+            email: cleanEmail,
+            reason: `Kode Partner "${cleanPartnerCode}" sudah digunakan akun lain.`,
+          });
+          continue;
+        }
+
+        if (row.name?.trim()) existing.name = row.name.trim();
+        if (row.phone?.trim()) existing.phone = row.phone.trim();
+        if (normalizedRole) existing.role = normalizedRole;
+        if (typeof row.isActive === 'boolean') existing.isActive = row.isActive;
+        if (row.birthPlace !== undefined && row.birthPlace.trim()) {
+          existing.birthPlace = row.birthPlace.trim();
+        }
+        if (row.birthDate !== undefined && row.birthDate.trim()) {
+          existing.birthDate = row.birthDate.trim();
+        }
+        if (row.address) {
+          existing.address = this.sanitizeAddress({
+            ...(existing.address || {}),
+            ...row.address,
+          });
+        }
+        if (Array.isArray(row.marketBusinessLineKeys)) {
+          existing.marketBusinessLineKeys = Array.from(
+            new Set(
+              row.marketBusinessLineKeys
+                .map((k) => k.trim() as BusinessLineKey)
+                .filter((k) => validLineKeys.has(k)),
+            ),
+          );
+        }
+        if (row.discountSetting) {
+          existing.discountSetting = this.sanitizeDiscountRule(row.discountSetting);
+        }
+        if (row.marketDiscounts) {
+          existing.marketDiscounts = this.sanitizeMarketDiscounts(row.marketDiscounts);
+        }
+        if (existing.role === 'partner') {
+          if (cleanPartnerCode) {
+            existing.partnerCode = cleanPartnerCode;
+          } else if (!existing.partnerCode) {
+            existing.partnerCode = `PARTNER-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+          }
+          if (typeof row.commissionRatePct === 'number' && Number.isFinite(row.commissionRatePct)) {
+            existing.commissionRatePct = Math.max(0, Math.min(50, row.commissionRatePct));
+          } else if (existing.commissionRatePct === undefined) {
+            existing.commissionRatePct = 15;
+          }
+        }
+        if (row.password && row.password.trim().length >= 6) {
+          existing.passwordHash = hashPassword(row.password.trim());
+        }
+        updatedCount += 1;
+      } else {
+        const cleanName = (row.name || '').trim();
+        if (!cleanName) {
+          errors.push({
+            rowNumber,
+            email: cleanEmail,
+            reason: 'Nama lengkap wajib diisi untuk pengguna baru.',
+          });
+          continue;
+        }
+
+        const targetRole: UserRole = normalizedRole ?? 'client';
+        let finalPartnerCode = targetRole === 'partner' ? cleanPartnerCode : undefined;
+        if (targetRole === 'partner' && !finalPartnerCode) {
+          do {
+            finalPartnerCode = `PARTNER-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+          } while (this.state.users.some((u) => u.partnerCode?.toUpperCase() === finalPartnerCode));
+        } else if (
+          finalPartnerCode &&
+          this.state.users.some((u) => u.partnerCode?.toUpperCase() === finalPartnerCode)
+        ) {
+          errors.push({
+            rowNumber,
+            email: cleanEmail,
+            reason: `Kode Partner "${finalPartnerCode}" sudah digunakan akun lain.`,
+          });
+          continue;
+        }
+
+        const cleanMarkets = Array.isArray(row.marketBusinessLineKeys)
+          ? Array.from(
+              new Set(
+                row.marketBusinessLineKeys
+                  .map((k) => k.trim() as BusinessLineKey)
+                  .filter((k) => validLineKeys.has(k)),
+              ),
+            )
+          : [];
+
+        const rowPass =
+          row.password && row.password.trim().length >= 6
+            ? row.password.trim()
+            : cleanDefaultPassword || crypto.randomBytes(12).toString('hex');
+
+        const created: StoredUser = {
+          id: `usr-${crypto.randomUUID().slice(0, 8)}`,
+          userCode: this.generateNextUserCode(),
+          name: cleanName,
+          email: cleanEmail,
+          phone: row.phone?.trim() || '6281100000000',
+          role: targetRole,
+          birthPlace: row.birthPlace?.trim() || undefined,
+          birthDate: row.birthDate?.trim() || undefined,
+          address: this.sanitizeAddress(row.address),
+          marketBusinessLineKeys: cleanMarkets,
+          discountSetting: this.sanitizeDiscountRule(row.discountSetting),
+          marketDiscounts: this.sanitizeMarketDiscounts(row.marketDiscounts),
+          partnerCode: finalPartnerCode,
+          commissionRatePct:
+            targetRole === 'partner'
+              ? Math.max(
+                  0,
+                  Math.min(
+                    50,
+                    typeof row.commissionRatePct === 'number' &&
+                      Number.isFinite(row.commissionRatePct)
+                      ? row.commissionRatePct
+                      : 15,
+                  ),
+                )
+              : undefined,
+          passwordHash: hashPassword(rowPass),
+          isActive: row.isActive ?? true,
+          createdAt: nowIso,
+        };
+        this.state.users.unshift(created);
+        createdCount += 1;
+      }
+    }
+
+    if (createdCount > 0 || updatedCount > 0) {
+      await this.persist();
+    }
+
+    return { createdCount, updatedCount, skippedCount, errors };
+  }
+
   public async listBusinessLines(): Promise<BusinessLine[]> {
     await this.init();
     return this.state.businessLines;
@@ -1902,6 +2405,9 @@ class StoreRepository {
     demoUrl?: string;
     demoUsername?: string;
     demoPassword?: string;
+    sku?: string;
+    trackStock?: boolean;
+    stock?: number;
   }): Promise<Product> {
     await this.init();
     const bl = this.state.businessLines.find((b) => b.key === input.businessLineKey);
@@ -1931,6 +2437,7 @@ class StoreRepository {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '');
+    const trackStock = Boolean(input.trackStock);
     const product: Product = {
       id: `prod-${crypto.randomUUID().slice(0, 8)}`,
       businessLineId: bl.id,
@@ -1953,6 +2460,9 @@ class StoreRepository {
       demoUrl: cleanDemoUrl || undefined,
       demoUsername: input.demoUsername?.trim() || undefined,
       demoPassword: input.demoPassword?.trim() || undefined,
+      sku: input.sku?.trim().toUpperCase() || undefined,
+      trackStock,
+      stock: trackStock ? Math.max(0, Math.round(Number(input.stock ?? 0))) : undefined,
       isActive: true,
       createdAt: new Date().toISOString(),
     };
@@ -2015,6 +2525,21 @@ class StoreRepository {
     if (patch.demoPassword !== undefined) {
       product.demoPassword = patch.demoPassword.trim() || undefined;
     }
+    if (patch.sku !== undefined) {
+      product.sku = patch.sku.trim().toUpperCase() || undefined;
+    }
+    if (patch.trackStock !== undefined) {
+      product.trackStock = Boolean(patch.trackStock);
+    }
+    if (patch.stock !== undefined) {
+      product.stock = product.trackStock
+        ? Math.max(0, Math.round(Number(patch.stock || 0)))
+        : undefined;
+    } else if (patch.trackStock === true && typeof product.stock !== 'number') {
+      product.stock = 0;
+    } else if (patch.trackStock === false) {
+      product.stock = undefined;
+    }
     if (patch.isActive !== undefined) product.isActive = patch.isActive;
 
     await this.persist();
@@ -2044,6 +2569,13 @@ class StoreRepository {
 
     const bl = this.state.businessLines.find((b) => b.id === product.businessLineId)!;
     const qty = Math.max(1, Math.min(100, Math.round(input.quantity || 1)));
+    if (product.trackStock) {
+      const available = Math.max(0, product.stock ?? 0);
+      if (available < qty) {
+        throw new Error(`Stok produk "${product.name}" tidak mencukupi (tersisa ${available}).`);
+      }
+      product.stock = available - qty;
+    }
 
     let partner: StoredUser | undefined;
     const cleanCode = input.partnerCode?.trim().toUpperCase();
@@ -2128,6 +2660,16 @@ class StoreRepository {
     return this.state.orders.find((o) => o.invoiceNumber.toUpperCase() === cleanInv) ?? null;
   }
 
+  public async findSalesInvoicePublic(invoiceNumber: string): Promise<SalesInvoice | null> {
+    await this.init();
+    const cleanInv = invoiceNumber.trim().toUpperCase();
+    return (
+      (this.state.salesInvoices || []).find(
+        (inv) => inv.invoiceNumber.toUpperCase() === cleanInv,
+      ) ?? null
+    );
+  }
+
   public async listOrdersForUser(user: PublicUser): Promise<OrderRecord[]> {
     await this.init();
     if (user.role === 'super_admin' || user.role === 'admin') {
@@ -2155,6 +2697,9 @@ class StoreRepository {
     await this.init();
     const order = this.state.orders.find((o) => o.id === orderId);
     if (!order) throw new Error('Order tidak ditemukan.');
+    if (order.paymentStatus === 'void' || order.orderStatus === 'dibatalkan') {
+      throw new Error('Order / Invoice sudah dibatalkan (Void).');
+    }
     order.paymentProofUrl = proofUrl;
     if (order.paymentStatus === 'unpaid') {
       order.paymentStatus = 'submitted';
@@ -2168,6 +2713,9 @@ class StoreRepository {
     await this.init();
     const order = this.state.orders.find((o) => o.id === orderId);
     if (!order) throw new Error('Order tidak ditemukan.');
+    if (order.paymentStatus === 'void' || order.orderStatus === 'dibatalkan') {
+      throw new Error('Order / Invoice sudah dibatalkan (Void).');
+    }
 
     if (order.paymentStatus !== 'paid') {
       order.paymentStatus = 'paid';
@@ -2393,6 +2941,293 @@ class StoreRepository {
     return entry;
   }
 
+  private isVehicleExpenseCategory(categoryKey: string): boolean {
+    const cleanKey = (categoryKey || '').trim().toLowerCase();
+    const matched = (this.state.expenseCategories || []).find(
+      (c) => c.key.toLowerCase() === cleanKey,
+    );
+    if (matched) {
+      return Boolean(matched.requiresVehicleDetails) || matched.key === 'kendaraan';
+    }
+    return cleanKey === 'kendaraan';
+  }
+
+  public async listExpenseCategories(): Promise<ExpenseCategoryRecord[]> {
+    await this.init();
+    if (!Array.isArray(this.state.expenseCategories) || this.state.expenseCategories.length === 0) {
+      this.state.expenseCategories = DEFAULT_EXPENSE_CATEGORIES.map((c) => ({ ...c }));
+      this.state.expenseCategoryCounter = DEFAULT_EXPENSE_CATEGORIES.length + 1;
+      await this.persist();
+    }
+    return this.state.expenseCategories;
+  }
+
+  public async createExpenseCategory(input: {
+    name: string;
+    key?: string;
+    description?: string;
+    requiresVehicleDetails?: boolean;
+    isActive?: boolean;
+  }): Promise<ExpenseCategoryRecord> {
+    await this.init();
+    if (!Array.isArray(this.state.expenseCategories)) {
+      this.state.expenseCategories = [];
+    }
+    const cleanName = input.name.trim();
+    if (!cleanName) throw new Error('Nama Jenis Pengeluaran wajib diisi.');
+
+    const cleanKey = slugifyExpenseKey(input.key?.trim() || cleanName);
+    if (!cleanKey) throw new Error('Key Jenis Pengeluaran tidak valid.');
+
+    if (
+      this.state.expenseCategories.some(
+        (c) =>
+          c.name.trim().toLowerCase() === cleanName.toLowerCase() ||
+          c.key.trim().toLowerCase() === cleanKey,
+      )
+    ) {
+      throw new Error(`Jenis Pengeluaran "${cleanName}" atau key "${cleanKey}" sudah ada.`);
+    }
+
+    let counter =
+      typeof this.state.expenseCategoryCounter === 'number' &&
+      this.state.expenseCategoryCounter >= 1
+        ? this.state.expenseCategoryCounter
+        : this.state.expenseCategories.length + 1;
+    let cleanCode = `JNS${String(counter).padStart(3, '0')}`;
+    while (this.state.expenseCategories.some((c) => c.code.toUpperCase() === cleanCode)) {
+      counter += 1;
+      cleanCode = `JNS${String(counter).padStart(3, '0')}`;
+    }
+    this.state.expenseCategoryCounter = counter + 1;
+
+    const now = new Date().toISOString();
+    const created: ExpenseCategoryRecord = {
+      id: `expcat-${crypto.randomUUID().slice(0, 8)}`,
+      code: cleanCode,
+      key: cleanKey,
+      name: cleanName,
+      description: input.description?.trim() || '',
+      requiresVehicleDetails: Boolean(input.requiresVehicleDetails),
+      isActive: input.isActive ?? true,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.state.expenseCategories.push(created);
+    await this.persist();
+    return created;
+  }
+
+  public async updateExpenseCategory(
+    id: string,
+    patch: {
+      name?: string;
+      description?: string;
+      requiresVehicleDetails?: boolean;
+      isActive?: boolean;
+    },
+  ): Promise<ExpenseCategoryRecord> {
+    await this.init();
+    const list = await this.listExpenseCategories();
+    const cat = list.find((c) => c.id === id);
+    if (!cat) throw new Error('Jenis Pengeluaran tidak ditemukan.');
+
+    if (patch.name !== undefined) {
+      const cleanName = patch.name.trim();
+      if (!cleanName) throw new Error('Nama Jenis Pengeluaran wajib diisi.');
+      const dup = list.some(
+        (c) => c.id !== id && c.name.trim().toLowerCase() === cleanName.toLowerCase(),
+      );
+      if (dup) throw new Error(`Jenis Pengeluaran "${cleanName}" sudah ada.`);
+      cat.name = cleanName;
+
+      // Cascade updated categoryName to linked activities
+      for (const act of this.state.expenseActivities || []) {
+        if (act.categoryKey === cat.key) {
+          act.categoryName = cleanName;
+        }
+      }
+    }
+
+    if (patch.description !== undefined) {
+      cat.description = patch.description.trim();
+    }
+
+    if (typeof patch.requiresVehicleDetails === 'boolean') {
+      cat.requiresVehicleDetails = patch.requiresVehicleDetails;
+    }
+
+    if (typeof patch.isActive === 'boolean') {
+      cat.isActive = patch.isActive;
+    }
+
+    cat.updatedAt = new Date().toISOString();
+    await this.persist();
+    return cat;
+  }
+
+  public async deleteExpenseCategory(id: string): Promise<void> {
+    await this.init();
+    const list = await this.listExpenseCategories();
+    const idx = list.findIndex((c) => c.id === id);
+    if (idx === -1) throw new Error('Jenis Pengeluaran tidak ditemukan.');
+    const target = list[idx];
+
+    const usedByActivities = (this.state.expenseActivities || []).filter(
+      (a) => a.categoryKey === target.key,
+    ).length;
+    if (usedByActivities > 0) {
+      throw new Error(
+        `Jenis Pengeluaran "${target.name}" masih digunakan oleh ${usedByActivities} Aktivitas. Hapus atau pindahkan aktivitas terlebih dahulu.`,
+      );
+    }
+
+    const usedByCosts = (this.state.costs || []).filter((c) => c.category === target.key).length;
+    const usedByExpenseTx = (this.state.expenseTransactions || []).filter((tx) =>
+      tx.items.some((it) => it.category === target.key),
+    ).length;
+    if (usedByCosts > 0 || usedByExpenseTx > 0) {
+      throw new Error(
+        `Jenis Pengeluaran "${target.name}" masih tercatat di riwayat transaksi pengeluaran. Nonaktifkan statusnya jika tidak ingin dipakai lagi.`,
+      );
+    }
+
+    list.splice(idx, 1);
+    await this.persist();
+  }
+
+  public async listExpenseActivities(): Promise<ExpenseActivityRecord[]> {
+    await this.init();
+    if (!Array.isArray(this.state.expenseActivities) || this.state.expenseActivities.length === 0) {
+      this.state.expenseActivities = DEFAULT_EXPENSE_ACTIVITIES.map((a) => ({ ...a }));
+      this.state.expenseActivityCounter = DEFAULT_EXPENSE_ACTIVITIES.length + 1;
+      await this.persist();
+    }
+    return this.state.expenseActivities;
+  }
+
+  public async createExpenseActivity(input: {
+    title: string;
+    categoryKey: string;
+    hint?: string;
+    isActive?: boolean;
+  }): Promise<ExpenseActivityRecord> {
+    await this.init();
+    const categories = await this.listExpenseCategories();
+    if (!Array.isArray(this.state.expenseActivities)) {
+      this.state.expenseActivities = [];
+    }
+
+    const cleanTitle = input.title.trim();
+    if (!cleanTitle) throw new Error('Nama Aktivitas wajib diisi.');
+
+    const cleanCatKey = input.categoryKey.trim();
+    const cat = categories.find((c) => c.key === cleanCatKey);
+    if (!cat) throw new Error('Jenis Pengeluaran yang dipilih tidak ditemukan.');
+
+    if (
+      this.state.expenseActivities.some(
+        (a) =>
+          a.title.trim().toLowerCase() === cleanTitle.toLowerCase() &&
+          a.categoryKey === cat.key,
+      )
+    ) {
+      throw new Error(`Aktivitas "${cleanTitle}" pada jenis "${cat.name}" sudah ada.`);
+    }
+
+    let counter =
+      typeof this.state.expenseActivityCounter === 'number' &&
+      this.state.expenseActivityCounter >= 1
+        ? this.state.expenseActivityCounter
+        : this.state.expenseActivities.length + 1;
+    let cleanCode = `AKT${String(counter).padStart(3, '0')}`;
+    while (this.state.expenseActivities.some((a) => a.code.toUpperCase() === cleanCode)) {
+      counter += 1;
+      cleanCode = `AKT${String(counter).padStart(3, '0')}`;
+    }
+    this.state.expenseActivityCounter = counter + 1;
+
+    const now = new Date().toISOString();
+    const created: ExpenseActivityRecord = {
+      id: `expact-${crypto.randomUUID().slice(0, 8)}`,
+      code: cleanCode,
+      title: cleanTitle,
+      categoryKey: cat.key,
+      categoryName: cat.name,
+      hint: input.hint?.trim() || '',
+      isActive: input.isActive ?? true,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.state.expenseActivities.push(created);
+    await this.persist();
+    return created;
+  }
+
+  public async updateExpenseActivity(
+    id: string,
+    patch: {
+      title?: string;
+      categoryKey?: string;
+      hint?: string;
+      isActive?: boolean;
+    },
+  ): Promise<ExpenseActivityRecord> {
+    await this.init();
+    const categories = await this.listExpenseCategories();
+    const activities = await this.listExpenseActivities();
+    const target = activities.find((a) => a.id === id);
+    if (!target) throw new Error('Aktivitas tidak ditemukan.');
+
+    let nextCategory = categories.find((c) => c.key === target.categoryKey);
+    if (patch.categoryKey !== undefined) {
+      const cleanCatKey = patch.categoryKey.trim();
+      const matched = categories.find((c) => c.key === cleanCatKey);
+      if (!matched) throw new Error('Jenis Pengeluaran yang dipilih tidak ditemukan.');
+      nextCategory = matched;
+      target.categoryKey = matched.key;
+      target.categoryName = matched.name;
+    }
+
+    if (patch.title !== undefined) {
+      const cleanTitle = patch.title.trim();
+      if (!cleanTitle) throw new Error('Nama Aktivitas wajib diisi.');
+      const dup = activities.some(
+        (a) =>
+          a.id !== id &&
+          a.title.trim().toLowerCase() === cleanTitle.toLowerCase() &&
+          a.categoryKey === (nextCategory?.key || target.categoryKey),
+      );
+      if (dup) {
+        throw new Error(`Aktivitas "${cleanTitle}" sudah ada pada jenis pengeluaran tersebut.`);
+      }
+      target.title = cleanTitle;
+    }
+
+    if (patch.hint !== undefined) {
+      target.hint = patch.hint.trim();
+    }
+
+    if (typeof patch.isActive === 'boolean') {
+      target.isActive = patch.isActive;
+    }
+
+    target.updatedAt = new Date().toISOString();
+    await this.persist();
+    return target;
+  }
+
+  public async deleteExpenseActivity(id: string): Promise<void> {
+    await this.init();
+    const activities = await this.listExpenseActivities();
+    const idx = activities.findIndex((a) => a.id === id);
+    if (idx === -1) throw new Error('Aktivitas tidak ditemukan.');
+    activities.splice(idx, 1);
+    await this.persist();
+  }
+
   public async updateCost(
     id: string,
     patch: {
@@ -2453,16 +3288,17 @@ class StoreRepository {
     }
 
     if (patch.category !== undefined) {
-      if (
-        patch.category !== 'produksi_vendor' &&
-        patch.category !== 'infrastruktur_r2' &&
-        patch.category !== 'marketing' &&
-        patch.category !== 'operasional' &&
-        patch.category !== 'kendaraan'
-      ) {
+      const cleanCategory = patch.category.trim();
+      const knownCategories = await this.listExpenseCategories();
+      const isValid =
+        knownCategories.some((c) => c.key === cleanCategory) ||
+        ['produksi_vendor', 'infrastruktur_r2', 'marketing', 'operasional', 'kendaraan'].includes(
+          cleanCategory,
+        );
+      if (!cleanCategory || !isValid) {
         throw new Error('Kategori pengeluaran tidak valid.');
       }
-      entry.category = patch.category;
+      entry.category = cleanCategory;
     }
 
     if (patch.title !== undefined) {
@@ -2598,10 +3434,15 @@ class StoreRepository {
       const numericAmount = Math.max(0, Math.round(Number(raw.amount) || 0));
       const category = raw.category || 'operasional';
       const purchaseDate = raw.purchaseDate?.trim() || undefined;
-      const vehiclePlate =
-        category === 'kendaraan' ? raw.vehiclePlate?.trim().toUpperCase() || undefined : undefined;
+      const isVehicleCat = this.isVehicleExpenseCategory(category);
+      const vehiclePlate = isVehicleCat
+        ? raw.vehiclePlate?.trim().toUpperCase() || undefined
+        : undefined;
       const parsedLiters =
-        category === 'kendaraan' && raw.fuelLiters !== undefined && Number.isFinite(Number(raw.fuelLiters)) && Number(raw.fuelLiters) > 0
+        isVehicleCat &&
+        raw.fuelLiters !== undefined &&
+        Number.isFinite(Number(raw.fuelLiters)) &&
+        Number(raw.fuelLiters) > 0
           ? Number(Number(raw.fuelLiters).toFixed(2))
           : undefined;
 
@@ -2710,10 +3551,15 @@ class StoreRepository {
         const numericAmount = Math.max(0, Math.round(Number(raw.amount) || 0));
         const category = raw.category || 'operasional';
         const purchaseDate = raw.purchaseDate?.trim() || undefined;
-        const vehiclePlate =
-          category === 'kendaraan' ? raw.vehiclePlate?.trim().toUpperCase() || undefined : undefined;
+        const isVehicleCat = this.isVehicleExpenseCategory(category);
+        const vehiclePlate = isVehicleCat
+          ? raw.vehiclePlate?.trim().toUpperCase() || undefined
+          : undefined;
         const parsedLiters =
-          category === 'kendaraan' && raw.fuelLiters !== undefined && Number.isFinite(Number(raw.fuelLiters)) && Number(raw.fuelLiters) > 0
+          isVehicleCat &&
+          raw.fuelLiters !== undefined &&
+          Number.isFinite(Number(raw.fuelLiters)) &&
+          Number(raw.fuelLiters) > 0
             ? Number(Number(raw.fuelLiters).toFixed(2))
             : undefined;
 
@@ -2951,6 +3797,7 @@ class StoreRepository {
       coveredPaymentInvoiceNumbers.add(p.invoiceNumber.trim().toUpperCase());
       const inv =
         invoiceById.get(p.invoiceId) ?? invoiceByNumber.get(p.invoiceNumber.trim().toUpperCase());
+      if (inv && (inv.paymentStatus === 'void' || inv.paymentStatus === 'refunded')) continue;
       const payDate = p.paymentDate || '';
       if (inv) {
         for (const part of splitInvoiceByLine(inv, p.amount, false)) {
@@ -2997,6 +3844,7 @@ class StoreRepository {
     const coveredInvoiceNumbers = new Set<string>();
     for (const inv of salesInvoices) {
       coveredInvoiceNumbers.add(inv.invoiceNumber.trim().toUpperCase());
+      if (inv.paymentStatus === 'void' || inv.paymentStatus === 'refunded') continue;
       const invDate = inv.invoiceDate || '';
       if (!matchesMonth(invDate)) continue;
       const rawRem = inv.remainingAmount ?? Math.max(0, inv.totalAmount - (inv.paidAmount ?? 0));
@@ -3147,7 +3995,11 @@ class StoreRepository {
     for (const e of inflowEntries) if (e.date) monthsSet.add(e.date.slice(0, 7));
     for (const e of costEntries) if (e.date) monthsSet.add(e.date.slice(0, 7));
     for (const e of commEntries) if (e.date) monthsSet.add(e.date.slice(0, 7));
-    for (const inv of salesInvoices) if (inv.invoiceDate) monthsSet.add(inv.invoiceDate.slice(0, 7));
+    for (const inv of salesInvoices) {
+      if (inv.invoiceDate && inv.paymentStatus !== 'void') {
+        monthsSet.add(inv.invoiceDate.slice(0, 7));
+      }
+    }
     const sortedMonths = Array.from(monthsSet).filter(Boolean).sort();
 
     const monthLabels: Record<string, string> = {
@@ -3327,7 +4179,12 @@ class StoreRepository {
     authorEmail?: string;
     authorUsername?: string;
     partnerCode?: string;
-  }): Promise<{ salesOrder: SalesOrder; duplicate: boolean }> {
+  }): Promise<{
+    salesOrder: SalesOrder;
+    salesInvoice?: SalesInvoice;
+    order?: OrderRecord;
+    duplicate: boolean;
+  }> {
     await this.init();
 
     const wpPostId = input.wpPostId.trim();
@@ -3339,12 +4196,21 @@ class StoreRepository {
       throw new Error('Field postTitle / post_title (Nama Mempelai) wajib diisi.');
     }
 
-    // Idempotent deduplication: skip creating duplicate SO for same WP post
+    // Idempotent deduplication: skip creating duplicate SO/Invoice for same WP post
     const existing = this.state.salesOrders.find(
       (s) => s.status !== 'cancelled' && s.wpPostId && s.wpPostId === wpPostId,
     );
     if (existing) {
-      return { salesOrder: existing, duplicate: true };
+      const existingInvoice = existing.linkedInvoiceNumber
+        ? (this.state.salesInvoices || []).find(
+            (inv) => inv.invoiceNumber === existing.linkedInvoiceNumber,
+          )
+        : undefined;
+      return {
+        salesOrder: existing,
+        salesInvoice: existingInvoice,
+        duplicate: true,
+      };
     }
 
     // Match active Partner user
@@ -3477,15 +4343,40 @@ class StoreRepository {
       discountAmount,
       totalAmount,
       notes: `Order otomatis dari WordPress · Mempelai: ${postTitle} · Post #${wpPostId}`,
-      status: 'pending',
+      status: 'confirmed',
       createdBy: 'WordPress Webhook',
       createdAt: nowIso,
       updatedAt: nowIso,
     };
 
+    const wpSystemActor: PublicUser = {
+      id: 'system-wp-webhook',
+      userCode: 'SYS-WP',
+      name: 'WordPress Auto-Invoice',
+      email: partner.email.trim().toLowerCase(),
+      phone: partner.phone.trim(),
+      role: 'super_admin',
+      isActive: true,
+      createdAt: nowIso,
+    };
+
     this.state.salesOrders.unshift(so);
-    await this.persist();
-    return { salesOrder: so, duplicate: false };
+    try {
+      const invoiced = await this.createSalesInvoiceFromSalesOrder({
+        soId: so.id,
+        invoiceDate: effectiveSoDate,
+        actorUser: wpSystemActor,
+      });
+      return {
+        salesOrder: invoiced.salesOrder,
+        salesInvoice: invoiced.salesInvoice,
+        order: invoiced.order,
+        duplicate: false,
+      };
+    } catch (err) {
+      this.state.salesOrders = this.state.salesOrders.filter((s) => s.id !== so.id);
+      throw err;
+    }
   }
 
   public async updateSalesOrder(
@@ -3700,6 +4591,25 @@ class StoreRepository {
       return sum + (prod ? prod.baseCost * it.qty : 0);
     }, 0);
 
+    // Validate & deduct SKU stock for stock-tracked products
+    for (const it of so.items) {
+      const prod = this.state.products.find((p) => p.id === it.productId);
+      if (prod && prod.trackStock) {
+        const available = Math.max(0, prod.stock ?? 0);
+        if (available < it.qty) {
+          throw new Error(
+            `Stok produk "${prod.name}"${prod.sku ? ` (${prod.sku})` : ''} tidak mencukupi (tersisa ${available}, dibutuhkan ${it.qty}).`,
+          );
+        }
+      }
+    }
+    for (const it of so.items) {
+      const prod = this.state.products.find((p) => p.id === it.productId);
+      if (prod && prod.trackStock) {
+        prod.stock = Math.max(0, (prod.stock ?? 0) - it.qty);
+      }
+    }
+
     const partner = so.partnerId
       ? this.state.users.find((u) => u.id === so.partnerId)
       : undefined;
@@ -3819,6 +4729,9 @@ class StoreRepository {
     await this.init();
     const inv = (this.state.salesInvoices || []).find((i) => i.id === invoiceId);
     if (!inv) throw new Error('Faktur & Invoice tidak ditemukan.');
+    if (inv.paymentStatus === 'void' || inv.paymentStatus === 'refunded') {
+      throw new Error(`Faktur ${inv.invoiceNumber} sudah dibatalkan (Void) atau di-refund.`);
+    }
 
     let updatedOrder: OrderRecord | undefined;
     if (inv.linkedOrderId) {
@@ -3836,6 +4749,106 @@ class StoreRepository {
     return { salesInvoice: refreshed, order: updatedOrder };
   }
 
+  public async voidSalesInvoice(input: {
+    invoiceId: string;
+    reason: string;
+    actorUser: PublicUser;
+  }): Promise<{ salesInvoice: SalesInvoice; restockedItems: SalesInvoiceRestockItem[] }> {
+    await this.init();
+    if (input.actorUser.role !== 'super_admin' && input.actorUser.role !== 'admin') {
+      throw new Error('Hanya Super Admin atau Admin yang diperbolehkan membatalkan invoice.');
+    }
+
+    const inv = (this.state.salesInvoices || []).find((i) => i.id === input.invoiceId);
+    if (!inv) throw new Error('Faktur & Invoice tidak ditemukan.');
+    if (inv.paymentStatus === 'void') {
+      throw new Error(`Invoice ${inv.invoiceNumber} sudah berstatus Dibatalkan (Void).`);
+    }
+    if (inv.paymentStatus === 'refunded') {
+      throw new Error(`Invoice ${inv.invoiceNumber} sudah berstatus Refund dan tidak dapat dibatalkan.`);
+    }
+
+    const cleanReason = (input.reason || '').trim();
+    if (cleanReason.length < 3) {
+      throw new Error('Alasan pembatalan invoice wajib diisi (minimal 3 karakter).');
+    }
+
+    const invoiceDateStr = /^\d{4}-\d{2}-\d{2}$/.test((inv.invoiceDate || '').trim())
+      ? inv.invoiceDate.trim()
+      : (inv.createdAt || new Date().toISOString()).slice(0, 10);
+    const jakartaTodayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
+    const invUtcMs = new Date(`${invoiceDateStr}T00:00:00Z`).getTime();
+    const todayUtcMs = new Date(`${jakartaTodayStr}T00:00:00Z`).getTime();
+    const ageDays =
+      Number.isFinite(invUtcMs) && Number.isFinite(todayUtcMs)
+        ? Math.floor((todayUtcMs - invUtcMs) / 86400000)
+        : 0;
+    if (ageDays > 7) {
+      throw new Error(
+        `Pembatalan ditolak: Invoice ${inv.invoiceNumber} diterbitkan ${ageDays} hari lalu (${invoiceDateStr}), melebihi batas maksimal 7 hari.`,
+      );
+    }
+
+    const restockedItems: SalesInvoiceRestockItem[] = [];
+    for (const item of inv.items || []) {
+      const prod = this.state.products.find((p) => p.id === item.productId);
+      if (prod && prod.trackStock) {
+        const qty = Math.max(0, Math.round(item.qty || 0));
+        if (qty > 0) {
+          prod.stock = Math.max(0, (prod.stock ?? 0) + qty);
+          restockedItems.push({
+            productId: prod.id,
+            productName: prod.name,
+            sku: prod.sku,
+            qty,
+          });
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    inv.paymentStatus = 'void';
+    inv.remainingAmount = 0;
+    inv.canceledAt = nowIso;
+    inv.canceledBy = input.actorUser.name;
+    inv.cancelReason = cleanReason;
+    inv.restockedItems = restockedItems.length > 0 ? restockedItems : undefined;
+    inv.updatedAt = nowIso;
+
+    const linkedOrd = inv.linkedOrderId
+      ? this.state.orders.find((o) => o.id === inv.linkedOrderId)
+      : this.state.orders.find((o) => o.invoiceNumber === inv.invoiceNumber);
+    if (linkedOrd) {
+      linkedOrd.orderStatus = 'dibatalkan';
+      linkedOrd.paymentStatus = 'void';
+    }
+
+    const linkedSo = this.state.salesOrders.find((s) => s.id === inv.soId);
+    if (linkedSo) {
+      linkedSo.status = 'cancelled';
+      linkedSo.updatedAt = nowIso;
+    }
+
+    const targetOrderId = linkedOrd?.id || inv.linkedOrderId;
+    this.state.commissions = this.state.commissions.filter((c) => {
+      const matches =
+        c.invoiceNumber === inv.invoiceNumber || (targetOrderId && c.orderId === targetOrderId);
+      if (!matches) return true;
+      return c.status === 'paid';
+    });
+
+    this.state.costs = this.state.costs.filter((c) => {
+      const isAutoHpp =
+        c.category === 'produksi_vendor' &&
+        ((targetOrderId && c.orderId === targetOrderId) || c.invoiceNumber === inv.invoiceNumber) &&
+        (c.notes || '').includes('verifikasi');
+      return !isAutoHpp;
+    });
+
+    await this.persist();
+    return { salesInvoice: inv, restockedItems };
+  }
+
   public async deleteSalesInvoice(id: string, actorUser: PublicUser): Promise<void> {
     await this.init();
     const inv = (this.state.salesInvoices || []).find((i) => i.id === id);
@@ -3849,6 +4862,12 @@ class StoreRepository {
       throw new Error('Anda tidak memiliki akses untuk menghapus faktur ini.');
     }
 
+    if (inv.paymentStatus === 'void' || inv.paymentStatus === 'refunded') {
+      throw new Error(
+        'Faktur yang sudah dibatalkan (Void) atau Refund disimpan sebagai arsip audit dan tidak dapat dihapus.',
+      );
+    }
+
     const currentPaid = inv.paidAmount ?? (inv.paymentStatus === 'paid' ? inv.totalAmount : 0);
     if (
       inv.paymentStatus === 'paid' ||
@@ -3857,6 +4876,14 @@ class StoreRepository {
       currentPaid > 0
     ) {
       throw new Error('Faktur yang sudah memiliki pembayaran (DP, Cicilan, atau Lunas) tidak dapat dihapus.');
+    }
+
+    // Restore tracked stock when deleting an unpaid invoice
+    for (const item of inv.items || []) {
+      const prod = this.state.products.find((p) => p.id === item.productId);
+      if (prod && prod.trackStock) {
+        prod.stock = Math.max(0, (prod.stock ?? 0) + Math.max(0, Math.round(item.qty || 0)));
+      }
     }
 
     const linkedSo = this.state.salesOrders.find((s) => s.id === inv.soId);
@@ -3897,8 +4924,12 @@ class StoreRepository {
     }
     const inv = (this.state.salesInvoices || []).find((i) => i.id === input.invoiceId);
     if (!inv) throw new Error('Faktur & Invoice tidak ditemukan.');
-    if (inv.paymentStatus === 'paid' || inv.paymentStatus === 'refunded') {
-      throw new Error(`Faktur ${inv.invoiceNumber} sudah berstatus Lunas atau tidak aktif.`);
+    if (
+      inv.paymentStatus === 'paid' ||
+      inv.paymentStatus === 'refunded' ||
+      inv.paymentStatus === 'void'
+    ) {
+      throw new Error(`Faktur ${inv.invoiceNumber} sudah berstatus Lunas, Void, atau tidak aktif.`);
     }
 
     const previousPaid = inv.paidAmount ?? 0;

@@ -125,6 +125,9 @@ export function CatalogAdminAndOps({
   const [pDemoUrl, setPDemoUrl] = useState('');
   const [pDemoUsername, setPDemoUsername] = useState('');
   const [pDemoPassword, setPDemoPassword] = useState('');
+  const [pSku, setPSku] = useState('');
+  const [pTrackStock, setPTrackStock] = useState(false);
+  const [pStock, setPStock] = useState('');
   const [showDemoPassword, setShowDemoPassword] = useState(false);
   const [savingProduct, setSavingProduct] = useState(false);
   const [productError, setProductError] = useState('');
@@ -149,6 +152,9 @@ export function CatalogAdminAndOps({
       setPDemoUrl('');
       setPDemoUsername('');
       setPDemoPassword('');
+      setPSku('');
+      setPTrackStock(false);
+      setPStock('');
       setShowDemoPassword(false);
       setUploadError('');
       setProductError('');
@@ -176,6 +182,9 @@ export function CatalogAdminAndOps({
         setPDemoUrl(target.demoUrl || '');
         setPDemoUsername(target.demoUsername || '');
         setPDemoPassword(target.demoPassword || '');
+        setPSku(target.sku || '');
+        setPTrackStock(Boolean(target.trackStock));
+        setPStock(typeof target.stock === 'number' ? String(target.stock) : '0');
         setShowDemoPassword(false);
         setUploadError('');
         setProductError('');
@@ -266,6 +275,7 @@ export function CatalogAdminAndOps({
         const matchQ =
           !q ||
           p.name.toLowerCase().includes(q) ||
+          (p.sku || '').toLowerCase().includes(q) ||
           p.category.toLowerCase().includes(q) ||
           p.businessLineName.toLowerCase().includes(q);
         return matchLine && matchStatus && matchQ;
@@ -512,6 +522,9 @@ export function CatalogAdminAndOps({
         demoUrl: cleanDemoUrl,
         demoUsername: pDemoUsername.trim(),
         demoPassword: pDemoPassword.trim(),
+        sku: pSku.trim().toUpperCase(),
+        trackStock: pTrackStock,
+        stock: pTrackStock ? Math.max(0, Math.floor(Number(pStock || 0))) : 0,
       };
       if (editingProduct) {
         await apiFetch(`/api/products/${encodeURIComponent(editingProduct.id)}`, {
@@ -876,6 +889,47 @@ export function CatalogAdminAndOps({
                     onChange={(e) => setPComm(e.target.value)}
                     placeholder="0"
                     className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 rounded-xl border border-[#E6E8EC] bg-[#FAFAFB] p-4 sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-800/40">
+                <div>
+                  <label className="block text-xs font-medium">SKU Produk (Opsional)</label>
+                  <input
+                    type="text"
+                    value={pSku}
+                    onChange={(e) => setPSku(e.target.value.toUpperCase())}
+                    placeholder="Contoh: MCD-WEB-01"
+                    className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-sm uppercase dark:border-slate-700 dark:bg-slate-900"
+                  />
+                </div>
+                <div className="flex flex-col justify-center">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[#1D2129] dark:text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={pTrackStock}
+                      onChange={(e) => setPTrackStock(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-[#1677FF] focus:ring-[#1677FF]"
+                    />
+                    <span>Kelola Stok Produk (SKU Berstok)</span>
+                  </label>
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    Aktifkan agar stok otomatis berkurang saat invoice terbit dan kembali saat invoice dibatalkan.
+                  </p>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium">
+                    Jumlah Stok {pTrackStock ? '*' : '(Nonaktif)'}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    disabled={!pTrackStock}
+                    value={pTrackStock ? pStock : ''}
+                    onChange={(e) => setPStock(e.target.value)}
+                    placeholder={pTrackStock ? '0' : 'Tanpa batas stok'}
+                    className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-sm disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:disabled:bg-slate-800/60"
                   />
                 </div>
               </div>
@@ -1326,7 +1380,9 @@ export function CatalogAdminAndOps({
                             {p.name}
                           </div>
                           <div className="text-[11px] text-slate-400">
+                            {p.sku ? `${p.sku} · ` : ''}
                             {p.category} · {p.deliveryDays}
+                            {p.trackStock ? ` · Stok: ${p.stock ?? 0} unit` : ''}
                           </div>
                         </div>
                       </div>
@@ -1452,6 +1508,22 @@ export function CatalogAdminAndOps({
                         >
                           {detailProduct.isActive ? 'Aktif di Katalog' : 'Nonaktif'}
                         </span>
+                        {detailProduct.sku && (
+                          <>
+                            <span>·</span>
+                            <span className="font-mono-tabular text-slate-600 dark:text-slate-300">
+                              SKU: {detailProduct.sku}
+                            </span>
+                          </>
+                        )}
+                        {detailProduct.trackStock && (
+                          <>
+                            <span>·</span>
+                            <span className="font-mono-tabular font-semibold text-[#1677FF]">
+                              Stok: {detailProduct.stock ?? 0} unit
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                     <button
@@ -1969,6 +2041,7 @@ export function CatalogAdminAndOps({
     return (
       <UsersManagementSection
         authToken={authToken}
+        currentUser={currentUser}
         users={users}
         businessLines={businessLines}
         onRefresh={onRefresh}
@@ -1992,7 +2065,7 @@ if (!defined('QUEINVITE_WP_WEBHOOK_SECRET')) {
   define('QUEINVITE_WP_WEBHOOK_SECRET', 'ISI_DENGAN_WP_WEBHOOK_SECRET');
 }
 
-// 1. Otomatis buat SO Pending saat Partner mem-publish undangan baru
+// 1. Otomatis konfirmasi SO, terbitkan Invoice & kirim notifikasi WA saat Partner publish undangan baru
 add_action('transition_post_status', function ($new_status, $old_status, $post) {
   if ($new_status !== 'publish' || $old_status === 'publish') return;
   if (!$post || $post->post_type !== 'post') return; // ganti 'post' jika pakai Custom Post Type
@@ -2186,8 +2259,9 @@ add_action('admin_menu', function () {
               : 'Menunggu WP_WEBHOOK_SECRET'}
           </div>
           <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
-            Otomatis membuat SO <span className="font-medium">Pending</span> dari produk{' '}
-            <span className="font-medium">Queinvite Partner Service</span> (HET − diskon partner).
+            Otomatis terkonfirmasi, terbit{' '}
+            <span className="font-medium">Invoice</span> dari produk{' '}
+            <span className="font-medium">Queinvite Partner Service</span> (HET − diskon partner) &amp; kirim WA.
           </p>
         </div>
       </div>
@@ -2199,7 +2273,7 @@ add_action('admin_menu', function () {
               WordPress Queinvite Webhook (Realtime)
             </h2>
             <p className="text-xs text-slate-500">
-              Setiap postingan baru berstatus publish dari Partner di WordPress otomatis membentuk Sales Order Pending dengan tagihan ke Partner dan nama Mempelai terpisah.
+              Setiap postingan baru berstatus publish dari Partner di WordPress otomatis dikonfirmasi, menerbitkan Invoice ke Partner, dan mengirimkan notifikasi tagihan WhatsApp.
             </p>
           </div>
           <button

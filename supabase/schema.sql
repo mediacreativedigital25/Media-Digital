@@ -69,6 +69,9 @@ create table if not exists mcd_products (
   demo_username text,
   demo_password text,
   billing_scheme text not null default 'one_time',
+  sku text,
+  track_stock boolean not null default false,
+  stock integer,
   is_active boolean not null default true,
   created_at timestamptz not null default now()
 );
@@ -78,6 +81,9 @@ alter table mcd_products add column if not exists demo_url text;
 alter table mcd_products add column if not exists demo_username text;
 alter table mcd_products add column if not exists demo_password text;
 alter table mcd_products add column if not exists billing_scheme text not null default 'one_time';
+alter table mcd_products add column if not exists sku text;
+alter table mcd_products add column if not exists track_stock boolean not null default false;
+alter table mcd_products add column if not exists stock integer;
 
 create index if not exists idx_mcd_products_line on mcd_products(business_line_key);
 create index if not exists idx_mcd_products_active on mcd_products(is_active);
@@ -259,11 +265,20 @@ create table if not exists mcd_sales_invoices (
   paid_amount numeric not null default 0,
   remaining_amount numeric not null default 0,
   linked_order_id text,
+  canceled_at timestamptz,
+  canceled_by text,
+  cancel_reason text,
+  restocked_items jsonb,
   created_by text not null default '',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   paid_at timestamptz
 );
+
+alter table mcd_sales_invoices add column if not exists canceled_at timestamptz;
+alter table mcd_sales_invoices add column if not exists canceled_by text;
+alter table mcd_sales_invoices add column if not exists cancel_reason text;
+alter table mcd_sales_invoices add column if not exists restocked_items jsonb;
 
 create index if not exists idx_mcd_sales_invoices_line on mcd_sales_invoices(business_line_key);
 create index if not exists idx_mcd_sales_invoices_partner on mcd_sales_invoices(partner_id);

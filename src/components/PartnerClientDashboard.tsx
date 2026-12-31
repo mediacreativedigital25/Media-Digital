@@ -21,6 +21,7 @@ interface PartnerClientDashboardProps {
 }
 
 function getInvoiceRemaining(inv: SalesInvoice): number {
+  if (inv.paymentStatus === 'void' || inv.paymentStatus === 'refunded') return 0;
   const paid = Math.max(0, inv.paidAmount ?? (inv.paymentStatus === 'paid' ? inv.totalAmount : 0));
   return Math.max(0, inv.remainingAmount ?? inv.totalAmount - paid);
 }
@@ -31,6 +32,7 @@ function getInvoiceStatusMeta(status: SalesInvoice['paymentStatus']) {
   if (status === 'dp') return { label: 'DP', cls: 'text-[#1677FF]' };
   if (status === 'cicil') return { label: 'Cicilan', cls: 'text-[#722ED1] dark:text-purple-400' };
   if (status === 'refunded') return { label: 'Refund', cls: 'text-[#FF4D4F]' };
+  if (status === 'void') return { label: 'Dibatalkan (Void)', cls: 'text-[#FF4D4F]' };
   return { label: 'Belum Lunas', cls: 'text-[#FAAD14]' };
 }
 
@@ -401,18 +403,22 @@ export function PartnerClientDashboard({
                     <td className="px-5 py-3">
                       <span
                         className={`font-medium ${
-                          o.paymentStatus === 'paid'
-                            ? 'text-[#52C41A]'
-                            : o.paymentStatus === 'submitted'
-                              ? 'text-[#1677FF]'
-                              : 'text-[#FAAD14]'
+                          o.paymentStatus === 'void' || o.orderStatus === 'dibatalkan'
+                            ? 'text-[#FF4D4F]'
+                            : o.paymentStatus === 'paid'
+                              ? 'text-[#52C41A]'
+                              : o.paymentStatus === 'submitted'
+                                ? 'text-[#1677FF]'
+                                : 'text-[#FAAD14]'
                         }`}
                       >
-                        {o.paymentStatus === 'paid'
-                          ? 'Lunas'
-                          : o.paymentStatus === 'submitted'
-                            ? 'Menunggu Verifikasi'
-                            : 'Menunggu Bayar'}
+                        {o.paymentStatus === 'void' || o.orderStatus === 'dibatalkan'
+                          ? 'Dibatalkan (Void)'
+                          : o.paymentStatus === 'paid'
+                            ? 'Lunas'
+                            : o.paymentStatus === 'submitted'
+                              ? 'Menunggu Verifikasi'
+                              : 'Menunggu Bayar'}
                       </span>
                     </td>
                   </tr>

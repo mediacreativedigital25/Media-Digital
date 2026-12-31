@@ -500,16 +500,21 @@ export function OrdersAndCommissions({
                         {ORDER_STATUS_LABELS[order.orderStatus]}
                       </div>
                       <div className="text-[11px] text-slate-400">
-                        {order.paymentStatus === 'paid'
-                          ? 'Bayar Lunas'
-                          : order.paymentStatus === 'submitted'
-                            ? 'Bukti Diunggah'
-                            : 'Belum Bayar'}
+                        {order.paymentStatus === 'void' || order.orderStatus === 'dibatalkan'
+                          ? 'Dibatalkan (Void)'
+                          : order.paymentStatus === 'paid'
+                            ? 'Bayar Lunas'
+                            : order.paymentStatus === 'submitted'
+                              ? 'Bukti Diunggah'
+                              : 'Belum Bayar'}
                       </div>
                     </td>
                     <td className="px-5 py-3 text-right">
                       <div className="inline-flex items-center gap-2">
-                        {isStaff && order.paymentStatus !== 'paid' && (
+                        {isStaff &&
+                          order.paymentStatus !== 'paid' &&
+                          order.paymentStatus !== 'void' &&
+                          order.orderStatus !== 'dibatalkan' && (
                           <button
                             type="button"
                             disabled={actionBusy === order.id}

@@ -5,6 +5,7 @@ import type {
   BusinessLineKey,
   CostCategory,
   CostEntry,
+  ExpenseCategoryRecord,
   FinanceReport,
   OrderRecord,
   PublicUser,
@@ -18,13 +19,14 @@ interface OverviewAndFinanceProps {
   currentUser: PublicUser;
   report: FinanceReport | null;
   costs: CostEntry[];
+  expenseCategories?: ExpenseCategoryRecord[];
   orders: OrderRecord[];
   monthFilter: string;
   onChangeMonthFilter: (month: string) => void;
   onRefresh: () => Promise<void>;
 }
 
-const COST_CATEGORY_LABELS: Record<CostCategory, string> = {
+const DEFAULT_COST_CATEGORY_LABELS: Record<string, string> = {
   produksi_vendor: 'Produksi / Vendor',
   infrastruktur_r2: 'Infrastruktur / R2 / Cloud',
   marketing: 'Marketing & Iklan',
@@ -38,6 +40,7 @@ export function OverviewAndFinance({
   currentUser,
   report,
   costs,
+  expenseCategories = [],
   orders,
   monthFilter,
   onChangeMonthFilter,
@@ -67,6 +70,24 @@ export function OverviewAndFinance({
 
   // Chart hover state
   const [hoveredLine, setHoveredLine] = useState<string | null>(null);
+
+  const categoryLabelMap = useMemo(() => {
+    const map: Record<string, string> = { ...DEFAULT_COST_CATEGORY_LABELS };
+    for (const c of expenseCategories) {
+      map[c.key] = c.name;
+    }
+    return map;
+  }, [expenseCategories]);
+
+  const activeCategoryOptions = useMemo(() => {
+    if (expenseCategories.length > 0) {
+      return expenseCategories.filter((c) => c.isActive);
+    }
+    return Object.entries(DEFAULT_COST_CATEGORY_LABELS).map(([key, name]) => ({
+      key,
+      name,
+    }));
+  }, [expenseCategories]);
 
   const availableMonths = useMemo(() => {
     const set = new Set<string>();
@@ -627,7 +648,7 @@ export function OverviewAndFinance({
                       </td>
                       <td className="px-4 py-3 font-medium">{c.businessLineName}</td>
                       <td className="px-4 py-3 text-slate-600 dark:text-slate-300">
-                        {COST_CATEGORY_LABELS[c.category]}
+                        {categoryLabelMap[c.category] || c.category}
                       </td>
                       <td className="px-4 py-3">
                         <div className="font-medium text-[#1D2129] dark:text-white">{c.title}</div>
@@ -712,11 +733,11 @@ export function OverviewAndFinance({
                     onChange={(e) => setCostCategory(e.target.value as CostCategory)}
                     className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
                   >
-                    <option value="produksi_vendor">Produksi / Vendor</option>
-                    <option value="infrastruktur_r2">Infrastruktur / R2 / Cloud</option>
-                    <option value="marketing">Marketing &amp; Iklan</option>
-                    <option value="operasional">Operasional Umum</option>
-                    <option value="kendaraan">Kendaraan</option>
+                    {activeCategoryOptions.map((opt) => (
+                      <option key={opt.key} value={opt.key}>
+                        {opt.name}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>

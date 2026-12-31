@@ -4,9 +4,12 @@ import { AuthModal } from './components/AuthModal.tsx';
 import { CashBankSection } from './components/CashBankSection.tsx';
 import { CashTransactionsSection } from './components/CashTransactionsSection.tsx';
 import { CatalogAdminAndOps, type ProductRouteState } from './components/CatalogAdminAndOps.tsx';
+import { ExpenseActivitiesSection } from './components/ExpenseActivitiesSection.tsx';
+import { ExpenseCategoriesSection } from './components/ExpenseCategoriesSection.tsx';
 import { ExpensesSection, type ExpenseRouteState } from './components/ExpensesSection.tsx';
 import { FinancialReportSection } from './components/FinancialReportSection.tsx';
 import { HomepageMediaSettingsSection } from './components/HomepageMediaSettingsSection.tsx';
+import { InvoiceCancellationSection } from './components/InvoiceCancellationSection.tsx';
 import { MantisShell, type PortalSection } from './components/MantisShell.tsx';
 import { OrdersAndCommissions } from './components/OrdersAndCommissions.tsx';
 import { OverviewAndFinance } from './components/OverviewAndFinance.tsx';
@@ -31,6 +34,8 @@ import type {
   CashBankAccount,
   CommissionRecord,
   CostEntry,
+  ExpenseActivityRecord,
+  ExpenseCategoryRecord,
   ExpenseTransaction,
   FinanceReport,
   HomepageMediaSettings,
@@ -56,6 +61,7 @@ interface NavHistoryState {
   productRoute?: ProductRouteState;
   expenseRoute?: ExpenseRouteState;
   salesByLineRoute?: SalesByLineRouteState;
+  publicInvoiceNumber?: string;
 }
 
 function getDefaultSectionForRole(_user: PublicUser): PortalSection {
@@ -63,7 +69,11 @@ function getDefaultSectionForRole(_user: PublicUser): PortalSection {
 }
 
 function buildNavPath(state: NavHistoryState): string {
-  if (state.viewMode === 'storefront') return '/';
+  if (state.viewMode === 'storefront') {
+    return state.publicInvoiceNumber
+      ? `/pay/${encodeURIComponent(state.publicInvoiceNumber)}`
+      : '/';
+  }
   if (
     state.activeSection === 'sales_order_create' ||
     (state.activeSection === 'sales_orders' && state.salesOrderRoute.view === 'create')
@@ -91,6 +101,9 @@ function buildNavPath(state: NavHistoryState): string {
   }
   if (state.activeSection === 'billing_list') {
     return '/portal/billing-list';
+  }
+  if (state.activeSection === 'invoice_cancellations') {
+    return '/portal/invoice-cancellations';
   }
   if (state.activeSection === 'receive_payment') {
     const payRoute = state.paymentRoute ?? { view: 'list' };
@@ -149,6 +162,12 @@ function buildNavPath(state: NavHistoryState): string {
     }
     return '/portal/expenses';
   }
+  if (state.activeSection === 'expense_categories') {
+    return '/portal/expense-categories';
+  }
+  if (state.activeSection === 'expense_activities') {
+    return '/portal/expense-activities';
+  }
   if (state.activeSection === 'homepage_media') {
     return '/portal/homepage-media';
   }
@@ -182,7 +201,8 @@ function isSameNavState(a: NavHistoryState, b: NavHistoryState): boolean {
     aExp.view === bExp.view &&
     (aExp.view === 'edit' ? aExp.expenseId : '') ===
       (bExp.view === 'edit' ? bExp.expenseId : '') &&
-    aSbl.view === bSbl.view
+    aSbl.view === bSbl.view &&
+    (a.publicInvoiceNumber ?? '') === (b.publicInvoiceNumber ?? '')
   );
 }
 
@@ -191,6 +211,7 @@ const VALID_PORTAL_SECTIONS = new Set<PortalSection>([
   'sales_order_create',
   'sales_orders',
   'invoices',
+  'invoice_cancellations',
   'billing_list',
   'receive_payment',
   'orders',
@@ -198,6 +219,8 @@ const VALID_PORTAL_SECTIONS = new Set<PortalSection>([
   'product_categories',
   'finance',
   'expenses',
+  'expense_categories',
+  'expense_activities',
   'cash_bank',
   'cash_transactions',
   'commissions',
@@ -216,6 +239,23 @@ const VALID_PORTAL_SECTIONS = new Set<PortalSection>([
 
 function parseNavFromPath(pathname: string): NavHistoryState {
   const cleaned = pathname.replace(/^\/+/, '');
+  const topParts = cleaned.split('/').filter(Boolean);
+  if ((topParts[0] === 'pay' || topParts[0] === 'invoice') && topParts[1]) {
+    let decodedInvoice = topParts.slice(1).join('/');
+    try {
+      decodedInvoice = decodeURIComponent(decodedInvoice);
+    } catch {
+      // keep raw segment if malformed encoding
+    }
+    return {
+      viewMode: 'storefront',
+      activeSection: 'overview',
+      salesOrderRoute: { view: 'list' },
+      salesInvoiceRoute: { view: 'list' },
+      paymentRoute: { view: 'list' },
+      publicInvoiceNumber: decodedInvoice.trim() || undefined,
+    };
+  }
   if (!cleaned || !cleaned.startsWith('portal/')) {
     return {
       viewMode: 'storefront',
@@ -294,6 +334,15 @@ function parseNavFromPath(pathname: string): NavHistoryState {
     return {
       viewMode: 'portal',
       activeSection: 'billing_list',
+      salesOrderRoute: { view: 'list' },
+      salesInvoiceRoute: { view: 'list' },
+      paymentRoute: { view: 'list' },
+    };
+  }
+  if (head === 'invoice-cancellations') {
+    return {
+      viewMode: 'portal',
+      activeSection: 'invoice_cancellations',
       salesOrderRoute: { view: 'list' },
       salesInvoiceRoute: { view: 'list' },
       paymentRoute: { view: 'list' },
@@ -459,6 +508,24 @@ function parseNavFromPath(pathname: string): NavHistoryState {
       expenseRoute: { view: 'list' },
     };
   }
+  if (head === 'expense-categories') {
+    return {
+      viewMode: 'portal',
+      activeSection: 'expense_categories',
+      salesOrderRoute: { view: 'list' },
+      salesInvoiceRoute: { view: 'list' },
+      paymentRoute: { view: 'list' },
+    };
+  }
+  if (head === 'expense-activities') {
+    return {
+      viewMode: 'portal',
+      activeSection: 'expense_activities',
+      salesOrderRoute: { view: 'list' },
+      salesInvoiceRoute: { view: 'list' },
+      paymentRoute: { view: 'list' },
+    };
+  }
   if (head === 'homepage-media') {
     return {
       viewMode: 'portal',
@@ -500,6 +567,7 @@ export default function App() {
   const [salesByLineRoute, setSalesByLineRoute] = useState<SalesByLineRouteState>({
     view: 'report',
   });
+  const [publicInvoiceNumber, setPublicInvoiceNumber] = useState<string | undefined>(undefined);
 
   // Public catalog state
   const [businessLines, setBusinessLines] = useState<BusinessLine[]>([]);
@@ -519,6 +587,8 @@ export default function App() {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [financeReport, setFinanceReport] = useState<FinanceReport | null>(null);
   const [costs, setCosts] = useState<CostEntry[]>([]);
+  const [expenseCategories, setExpenseCategories] = useState<ExpenseCategoryRecord[]>([]);
+  const [expenseActivities, setExpenseActivities] = useState<ExpenseActivityRecord[]>([]);
   const [expenseTransactions, setExpenseTransactions] = useState<ExpenseTransaction[]>([]);
   const [commissions, setCommissions] = useState<CommissionRecord[]>([]);
   const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
@@ -544,6 +614,7 @@ export default function App() {
     productRoute,
     expenseRoute,
     salesByLineRoute,
+    publicInvoiceNumber,
   });
   navStateRef.current = {
     viewMode,
@@ -554,6 +625,7 @@ export default function App() {
     productRoute,
     expenseRoute,
     salesByLineRoute,
+    publicInvoiceNumber,
   };
 
   const navigateApp = useCallback((next: NavHistoryState, replace = false) => {
@@ -570,6 +642,8 @@ export default function App() {
       productRoute: resolvedProductRoute,
       expenseRoute: resolvedExpenseRoute,
       salesByLineRoute: resolvedSalesByLineRoute,
+      publicInvoiceNumber:
+        next.viewMode === 'storefront' ? next.publicInvoiceNumber?.trim() || undefined : undefined,
     };
     setViewMode(normalizedNext.viewMode);
     setActiveSection(normalizedNext.activeSection);
@@ -579,6 +653,7 @@ export default function App() {
     setProductRoute(resolvedProductRoute);
     setExpenseRoute(resolvedExpenseRoute);
     setSalesByLineRoute(resolvedSalesByLineRoute);
+    setPublicInvoiceNumber(normalizedNext.publicInvoiceNumber);
     navStateRef.current = normalizedNext;
 
     const targetPath = buildNavPath(normalizedNext);
@@ -600,12 +675,14 @@ export default function App() {
             salesOrderRoute: { view: 'list' },
             salesInvoiceRoute: { view: 'list' },
             paymentRoute: { view: 'list' },
+            publicInvoiceNumber: initialCandidate.publicInvoiceNumber,
           };
     setViewMode(initial.viewMode);
     setActiveSection(initial.activeSection);
     setSalesOrderRoute(initial.salesOrderRoute);
     setSalesInvoiceRoute(initial.salesInvoiceRoute ?? { view: 'list' });
     setPaymentRoute(initial.paymentRoute ?? { view: 'list' });
+    setPublicInvoiceNumber(initial.publicInvoiceNumber);
     navStateRef.current = initial;
     window.history.replaceState(initial, '', buildNavPath(initial));
 
@@ -623,6 +700,7 @@ export default function App() {
           salesOrderRoute: { view: 'list' },
           salesInvoiceRoute: { view: 'list' },
           paymentRoute: { view: 'list' },
+          publicInvoiceNumber: candidate.publicInvoiceNumber,
         };
         setViewMode('storefront');
         setActiveSection('overview');
@@ -630,7 +708,8 @@ export default function App() {
         setSalesInvoiceRoute({ view: 'list' });
         setPaymentRoute({ view: 'list' });
         setSalesByLineRoute({ view: 'report' });
-        window.history.replaceState(safeState, '', '/');
+        setPublicInvoiceNumber(candidate.publicInvoiceNumber);
+        window.history.replaceState(safeState, '', buildNavPath(safeState));
         return;
       }
 
@@ -642,6 +721,9 @@ export default function App() {
       setProductRoute(candidate.productRoute ?? { view: 'list' });
       setExpenseRoute(candidate.expenseRoute ?? { view: 'list' });
       setSalesByLineRoute(candidate.salesByLineRoute ?? { view: 'report' });
+      setPublicInvoiceNumber(
+        candidate.viewMode === 'storefront' ? candidate.publicInvoiceNumber : undefined,
+      );
     };
 
     window.addEventListener('popstate', handlePopState);
@@ -740,6 +822,14 @@ export default function App() {
           apiFetch<{ costs: CostEntry[] }>('/api/finance/costs', { token }).then((r) =>
             setCosts(r.costs),
           ),
+          apiFetch<{ expenseCategories: ExpenseCategoryRecord[] }>(
+            '/api/finance/expense-categories',
+            { token },
+          ).then((r) => setExpenseCategories(r.expenseCategories || [])),
+          apiFetch<{ expenseActivities: ExpenseActivityRecord[] }>(
+            '/api/finance/expense-activities',
+            { token },
+          ).then((r) => setExpenseActivities(r.expenseActivities || [])),
           apiFetch<{ expenseTransactions: ExpenseTransaction[] }>(
             '/api/finance/expense-transactions',
             { token },
@@ -795,6 +885,8 @@ export default function App() {
     setOrders([]);
     setFinanceReport(null);
     setCosts([]);
+    setExpenseCategories([]);
+    setExpenseActivities([]);
     setExpenseTransactions([]);
     setCommissions([]);
     setUsers([]);
@@ -947,6 +1039,20 @@ export default function App() {
           }}
           onOpenSetting={() => setSettingsOpen(true)}
           onLogout={handleLogout}
+          initialInvoiceNumber={publicInvoiceNumber}
+          onPublicInvoiceChange={(invNo) =>
+            navigateApp(
+              {
+                viewMode: 'storefront',
+                activeSection: 'overview',
+                salesOrderRoute: { view: 'list' },
+                salesInvoiceRoute: { view: 'list' },
+                paymentRoute: { view: 'list' },
+                publicInvoiceNumber: invNo,
+              },
+              false,
+            )
+          }
         />
         <AuthModal
           isOpen={authModalOpen}
@@ -995,6 +1101,7 @@ export default function App() {
             currentUser={currentUser}
             report={financeReport}
             costs={costs}
+            expenseCategories={expenseCategories}
             orders={orders}
             monthFilter={monthFilter}
             onChangeMonthFilter={handleChangeMonth}
@@ -1091,6 +1198,20 @@ export default function App() {
         />
       )}
 
+      {activeSection === 'invoice_cancellations' &&
+        (currentUser.role === 'super_admin' || currentUser.role === 'admin') && (
+          <InvoiceCancellationSection
+            authToken={authToken}
+            salesInvoices={salesInvoices}
+            products={adminProducts.length > 0 ? adminProducts : publicProducts}
+            businessLines={businessLines}
+            onRefresh={() => refreshPortalData()}
+            onOpenInvoiceDetail={(invoiceId) =>
+              navigateToSection('invoices', undefined, { view: 'detail', invoiceId })
+            }
+          />
+        )}
+
       {activeSection === 'billing_list' && (
         <PaymentSection
           mode="billing_list"
@@ -1148,6 +1269,8 @@ export default function App() {
             businessLines={businessLines}
             cashBankAccounts={cashBankAccounts}
             costs={costs}
+            expenseCategories={expenseCategories}
+            expenseActivities={expenseActivities}
             expenseTransactions={expenseTransactions}
             users={users}
             orders={orders}
@@ -1158,6 +1281,28 @@ export default function App() {
             onRefresh={() => refreshPortalData()}
           />
         )}
+
+      {activeSection === 'expense_categories' && currentUser.role === 'super_admin' && (
+        <ExpenseCategoriesSection
+          authToken={authToken}
+          currentUser={currentUser}
+          expenseCategories={expenseCategories}
+          expenseActivities={expenseActivities}
+          costs={costs}
+          expenseTransactions={expenseTransactions}
+          onRefresh={() => refreshPortalData()}
+        />
+      )}
+
+      {activeSection === 'expense_activities' && currentUser.role === 'super_admin' && (
+        <ExpenseActivitiesSection
+          authToken={authToken}
+          currentUser={currentUser}
+          expenseCategories={expenseCategories}
+          expenseActivities={expenseActivities}
+          onRefresh={() => refreshPortalData()}
+        />
+      )}
 
       {activeSection === 'cash_bank' &&
         (currentUser.role === 'super_admin' || currentUser.role === 'admin') && (
@@ -1177,6 +1322,7 @@ export default function App() {
             orders={orders}
             expenseTransactions={expenseTransactions}
             costs={costs}
+            expenseCategories={expenseCategories}
           />
         )}
 
@@ -1261,6 +1407,7 @@ export default function App() {
             expenseTransactions={expenseTransactions}
             costs={costs}
             commissions={commissions}
+            expenseCategories={expenseCategories}
           />
         )}
 

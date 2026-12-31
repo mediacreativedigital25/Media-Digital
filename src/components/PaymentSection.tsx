@@ -52,6 +52,7 @@ const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
   cicil: 'Cicilan',
   paid: 'Lunas',
   refunded: 'Refund',
+  void: 'Dibatalkan (Void)',
 };
 
 const PAYMENT_STATUS_COLORS: Record<PaymentStatus, string> = {
@@ -61,6 +62,7 @@ const PAYMENT_STATUS_COLORS: Record<PaymentStatus, string> = {
   cicil: 'text-[#722ED1] dark:text-purple-400',
   paid: 'text-[#52C41A]',
   refunded: 'text-[#FF4D4F]',
+  void: 'text-[#FF4D4F]',
 };
 
 const SCHEME_LABELS: Record<PaymentSchemeType, string> = {
@@ -199,7 +201,13 @@ export function PaymentSection({
   const outstandingInvoices = useMemo(
     () =>
       salesInvoices.filter((inv) => {
-        if (inv.paymentStatus === 'paid' || inv.paymentStatus === 'refunded') return false;
+        if (
+          inv.paymentStatus === 'paid' ||
+          inv.paymentStatus === 'refunded' ||
+          inv.paymentStatus === 'void'
+        ) {
+          return false;
+        }
         const { remaining } = getInvoiceAmounts(inv);
         return remaining > 0;
       }),

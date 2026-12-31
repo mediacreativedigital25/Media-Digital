@@ -1,7 +1,14 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Lock, Pencil, Plus, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { Download, FileSpreadsheet, Lock, Pencil, Plus, Upload, X } from 'lucide-react';
 import { apiFetch, formatDateShort } from '../lib/api.ts';
 import { formatDiscountRule, formatUserAddressShort } from '../lib/discount.ts';
+import {
+  downloadUsersTemplateXls,
+  exportUsersToJson,
+  exportUsersToXls,
+  parseUsersImportFile,
+  type ParsedImportUserRow,
+} from '../lib/userImportExport.ts';
 import type {
   BusinessLine,
   BusinessLineKey,
@@ -23,6 +30,7 @@ interface WilayahOption {
 
 interface UsersManagementSectionProps {
   authToken: string;
+  currentUser?: PublicUser;
   users: PublicUser[];
   businessLines: BusinessLine[];
   onRefresh: () => Promise<void>;
@@ -67,6 +75,7 @@ function computeNextPreviewCode(users: PublicUser[]): string {
 
 export function UsersManagementSection({
   authToken,
+  currentUser,
   users,
   businessLines,
   onRefresh,
@@ -99,6 +108,16 @@ export function UsersManagementSection({
   const [savingUser, setSavingUser] = useState(false);
   const [userError, setUserError] = useState('');
 
+  // Import / Export state
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importFileName, setImportFileName] = useState('');
+  const [importRows, setImportRows] = useState<ParsedImportUserRow[]>([]);
+  const [importParseError, setImportParseError] = useState('');
+  const [importMode, setImportMode] = useState<'upsert' | 'create_only'>('upsert');
+  const [importDefaultPassword, setImportDefaultPassword] = useState('');
+  const [importingUsers, setImportingUsers] = useState(false);
+  const importFileRef = useRef<HTMLInputElement>(null);
+
   // Wilayah Indonesia cascading options
   const [provinces, setProvinces] = useState<WilayahOption[]>([]);
   const [regencies, setRegencies] = useState<WilayahOption[]>([]);
@@ -113,29 +132,63 @@ export function UsersManagementSection({
 
   const nextPreviewCode = useMemo(() => computeNextPreviewCode(users), [users]);
 
-  const filteredUsers = useMemo(() => {
+  const matchingUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
-    return users
-      .filter((u) => {
-        const matchRole = userRoleFilter === 'all' || u.role === userRoleFilter;
-        const matchMarket =
-          userMarketFilter === 'all' || (u.marketBusinessLineKeys ?? []).includes(userMarketFilter);
-        const matchStatus =
-          userStatusFilter === 'all' || (userStatusFilter === 'active' ? u.isActive : !u.isActive);
-        const addrText = formatUserAddressShort(u.address).toLowerCase();
-        const matchQ =
-          !q ||
-          (u.userCode || '').toLowerCase().includes(q) ||
-          u.name.toLowerCase().includes(q) ||
-          u.email.toLowerCase().includes(q) ||
-          u.phone.toLowerCase().includes(q) ||
-          (u.birthPlace || '').toLowerCase().includes(q) ||
-          addrText.includes(q) ||
-          (u.partnerCode || '').toLowerCase().includes(q);
-        return matchRole && matchMarket && matchStatus && matchQ;
-      })
-      .slice(0, userPageSize);
-  }, [users, userSearch, userRoleFilter, userMarketFilter, userStatusFilter, userPageSize]);
+    return users.filter((u) => {
+      const matchRole = userRoleFilter === 'all' || u.role === userRoleFilter;
+      const matchMarket =
+        userMarketFilter === 'all' || (u.marketBusinessLineKeys ?? []).includes(userMarketFilter);
+      const matchStatus =
+        userStatusFilter === 'all' || (userStatusFilter === 'active' ? u.isActive : !u.isActive);
+      const addrText = formatUserAddressShort(u.address).toLowerCase();
+      const matchQ =
+        !q ||
+        (u.userCode || '').toLowerCase().includes(q) ||
+        u.name.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q) ||
+        u.phone.toLowerCase().includes(q) ||
+        (u.birthPlace || '').toLowerCase().includes(q) ||
+        addrText.includes(q) ||
+        (u.partnerCode || '').toLowerCase().includes(q);
+      return matchRole && matchMarket && matchStatus && matchQ;
+    });
+  }, [users, userSearch, userRoleFilter, userMarketFilter, userStatusFilter]);
+
+  const filteredUsers = useMemo(
+    () => matchingUsers.slice(0, userPageSize),
+    [matchingUsers, userPageSize],
+  );
+
+  const existingEmailMap = useMemo(
+    () => new Map(users.map((u) => [u.email.trim().toLowerCase(), u])),
+    [users],
+  );
+
+  const importPreviewStats = useMemo(() => {
+    let createCount = 0;
+    let updateCount = 0;
+    let skipCount = 0;
+    let errorCount = 0;
+    for (const row of importRows) {
+      const existing = existingEmailMap.get(row.email);
+      const effectiveRole = row.rawRole ? row.role : existing?.role ?? row.role;
+      const effectiveActive = row.isActive ?? existing?.isActive ?? true;
+      const selfDowngrade =
+        existing &&
+        currentUser &&
+        existing.id === currentUser.id &&
+        (effectiveRole !== 'super_admin' || !effectiveActive);
+      if (row.validationError || (!existing && !row.name.trim()) || selfDowngrade) {
+        errorCount += 1;
+      } else if (existing) {
+        if (importMode === 'create_only') skipCount += 1;
+        else updateCount += 1;
+      } else {
+        createCount += 1;
+      }
+    }
+    return { createCount, updateCount, skipCount, errorCount };
+  }, [importRows, existingEmailMap, importMode, currentUser]);
 
   // Load provinces once when modal opens
   useEffect(() => {
@@ -450,6 +503,111 @@ export function UsersManagementSection({
     await onRefresh();
   }
 
+  function openImportModal() {
+    setImportFileName('');
+    setImportRows([]);
+    setImportParseError('');
+    setImportMode('upsert');
+    setImportDefaultPassword('');
+    setImportModalOpen(true);
+  }
+
+  async function handleSelectImportFile(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportParseError('');
+    try {
+      const parsed = await parseUsersImportFile(file, businessLines);
+      if (parsed.length > 1000) {
+        setImportParseError('Maksimal 1.000 baris per import. Pecah file menjadi beberapa bagian.');
+        setImportRows([]);
+      } else {
+        setImportFileName(file.name);
+        setImportRows(parsed);
+      }
+    } catch (err) {
+      setImportFileName(file.name);
+      setImportRows([]);
+      setImportParseError(err instanceof Error ? err.message : 'Gagal membaca file import.');
+    } finally {
+      e.target.value = '';
+    }
+  }
+
+  async function handleSubmitImport() {
+    if (importRows.length === 0) return;
+    if (importDefaultPassword.trim().length > 0 && importDefaultPassword.trim().length < 6) {
+      setImportParseError('Kata sandi default minimal 6 karakter jika diisi.');
+      return;
+    }
+
+    const ok = await confirm({
+      title: 'Konfirmasi Import Pengguna & Role',
+      message: `Sistem akan memproses ${importRows.length} baris data (${importPreviewStats.createCount} baru, ${importPreviewStats.updateCount} diperbarui, ${importPreviewStats.skipCount} dilewati). Lanjutkan?`,
+      confirmLabel: 'Ya, Proses Import',
+      cancelLabel: 'Batal',
+      variant: 'save',
+    });
+    if (!ok) return;
+
+    setImportingUsers(true);
+    setImportParseError('');
+    try {
+      const payloadRows = importRows.map((r) => ({
+        name: r.name,
+        email: r.email,
+        phone: r.phone,
+        role: r.rawRole ? r.rawRole : undefined,
+        isActive: r.isActive,
+        password: r.password,
+        birthPlace: r.birthPlace,
+        birthDate: r.birthDate,
+        address: r.address,
+        marketBusinessLineKeys: r.marketBusinessLineKeys,
+        discountSetting: r.discountSetting,
+        marketDiscounts: r.marketDiscounts,
+        partnerCode: r.partnerCode,
+        commissionRatePct: r.commissionRatePct,
+      }));
+
+      const res = await apiFetch<{
+        ok: boolean;
+        createdCount: number;
+        updatedCount: number;
+        skippedCount: number;
+        errors: Array<{ rowNumber: number; email: string; reason: string }>;
+      }>('/api/users/import', {
+        method: 'POST',
+        token: authToken,
+        body: JSON.stringify({
+          rows: payloadRows,
+          mode: importMode,
+          defaultPassword: importDefaultPassword.trim() || undefined,
+        }),
+      });
+
+      setImportModalOpen(false);
+      await onRefresh();
+      const errPreview =
+        res.errors.length > 0
+          ? ` | ${res.errors.length} baris dilewati karena error (${res.errors
+              .slice(0, 2)
+              .map((er) => `Baris ${er.rowNumber}: ${er.reason}`)
+              .join('; ')})`
+          : '';
+      await showAlert({
+        title: 'Import Pengguna & Role Selesai',
+        message: `${res.createdCount} pengguna baru ditambahkan, ${res.updatedCount} diperbarui, ${res.skippedCount} dilewati.${errPreview}`,
+        variant: res.errors.length > 0 && res.createdCount === 0 && res.updatedCount === 0 ? 'error' : 'success',
+      });
+    } catch (err) {
+      loading.stop();
+      setImportParseError(err instanceof Error ? err.message : 'Gagal menjalankan import pengguna.');
+    } finally {
+      setImportingUsers(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
       <PageFilterBar
@@ -497,17 +655,51 @@ export function UsersManagementSection({
       />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#1677FF] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0958D9] whitespace-nowrap"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>Tambah Pengguna</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1677FF] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0958D9] whitespace-nowrap"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Tambah Pengguna</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={openImportModal}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs font-medium text-[#1D2129] hover:bg-[#F5F6F8] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+          >
+            <Upload className="h-3.5 w-3.5 text-[#1677FF]" />
+            <span>Import XLS / CSV</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => exportUsersToXls(matchingUsers)}
+            disabled={matchingUsers.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs font-medium text-[#1D2129] hover:bg-[#F5F6F8] disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5 text-[#52C41A]" />
+            <span>
+              Export XLS ({matchingUsers.length})
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => exportUsersToJson(matchingUsers)}
+            disabled={matchingUsers.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs font-medium text-[#1D2129] hover:bg-[#F5F6F8] disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+          >
+            <Download className="h-3.5 w-3.5 text-slate-500" />
+            <span>Export JSON</span>
+          </button>
+        </div>
 
         <div className="font-mono-tabular text-xs text-slate-500 dark:text-slate-400">
-          Menampilkan {filteredUsers.length} dari {users.length} pengguna
+          Menampilkan {filteredUsers.length} dari {matchingUsers.length} pengguna
+          {matchingUsers.length !== users.length ? ` (total ${users.length})` : ''}
         </div>
       </div>
 
@@ -1200,6 +1392,249 @@ export function UsersManagementSection({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Import Users & Role Modal */}
+      {importModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-xl border border-[#E6E8EC] bg-white p-6 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-center justify-between border-b border-[#E6E8EC] pb-3 dark:border-slate-800">
+              <div>
+                <h3 className="font-display text-base font-semibold">
+                  Import Pengguna &amp; Role (Excel .xls / .xlsx / CSV / JSON)
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  Unggah file Excel (.xls / .xlsx), CSV, atau JSON hasil Export untuk menambah akun baru atau memperbarui role, market, dan diskon secara massal.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-[#E6E8EC] bg-[#FAFAFB] p-4 dark:border-slate-700 dark:bg-slate-800/40">
+                <div>
+                  <div className="text-xs font-semibold text-[#1D2129] dark:text-white">
+                    {importFileName ? `File dipilih: ${importFileName}` : 'Pilih file Excel (.xls / .xlsx), CSV, atau JSON'}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    Mendukung Excel .xls / .xlsx, CSV, &amp; JSON · Kolom Role:{' '}
+                    <span className="font-mono-tabular">super_admin</span>,{' '}
+                    <span className="font-mono-tabular">admin</span>,{' '}
+                    <span className="font-mono-tabular">partner</span>,{' '}
+                    <span className="font-mono-tabular">client</span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => downloadUsersTemplateXls(businessLines)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E8EC] bg-white px-3 py-1.5 text-xs font-medium hover:bg-[#F5F6F8] dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#1677FF]" />
+                    <span>Unduh Template (.xls)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => importFileRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1677FF] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0958D9]"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>{importFileName ? 'Ganti File' : 'Pilih File'}</span>
+                  </button>
+                  <input
+                    ref={importFileRef}
+                    type="file"
+                    accept=".xls,.xlsx,.csv,.json,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,application/json"
+                    onChange={handleSelectImportFile}
+                    className="hidden"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Mode Penanganan Email Sudah Terdaftar
+                  </label>
+                  <select
+                    value={importMode}
+                    onChange={(e) => setImportMode(e.target.value as 'upsert' | 'create_only')}
+                    className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  >
+                    <option value="upsert">Tambah Baru &amp; Perbarui Data/Role (Upsert)</option>
+                    <option value="create_only">Hanya Tambah Baru (Lewati Email Ada)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Kata Sandi Default Akun Baru (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={importDefaultPassword}
+                    onChange={(e) => setImportDefaultPassword(e.target.value)}
+                    placeholder="Kosongkan untuk acak otomatis (min. 6 karakter)"
+                    className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              {importParseError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                  {importParseError}
+                </div>
+              )}
+
+              {importRows.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[#1D2129] dark:text-white">
+                      Pratinjau Data Import ({importRows.length} baris)
+                    </span>
+                    <div className="font-mono-tabular flex flex-wrap items-center gap-3 text-[11px]">
+                      <span className="text-[#52C41A] font-medium">
+                        {importPreviewStats.createCount} Baru
+                      </span>
+                      <span className="text-[#1677FF] font-medium">
+                        {importPreviewStats.updateCount} Perbarui
+                      </span>
+                      <span className="text-slate-500">
+                        {importPreviewStats.skipCount} Lewati
+                      </span>
+                      {importPreviewStats.errorCount > 0 && (
+                        <span className="text-[#FF4D4F] font-medium">
+                          {importPreviewStats.errorCount} Error
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="max-h-64 overflow-auto rounded-lg border border-[#E6E8EC] dark:border-slate-700">
+                    <table className="w-full text-left text-xs">
+                      <thead className="sticky top-0 border-b border-[#E6E8EC] bg-[#FAFAFB] text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
+                        <tr>
+                          <th className="px-3 py-2 font-medium">Baris</th>
+                          <th className="px-3 py-2 font-medium">Nama &amp; Email</th>
+                          <th className="px-3 py-2 font-medium">Role</th>
+                          <th className="px-3 py-2 font-medium">Status</th>
+                          <th className="px-3 py-2 font-medium">Aksi / Keterangan</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E6E8EC] dark:divide-slate-800">
+                        {importRows.slice(0, 100).map((row) => {
+                          const existing = existingEmailMap.get(row.email);
+                          const effectiveRole = row.rawRole ? row.role : existing?.role ?? row.role;
+                          const effectiveActive = row.isActive ?? existing?.isActive ?? true;
+                          const selfDowngrade =
+                            existing &&
+                            currentUser &&
+                            existing.id === currentUser.id &&
+                            (effectiveRole !== 'super_admin' || !effectiveActive);
+                          const errMsg =
+                            row.validationError ||
+                            (!existing && !row.name.trim()
+                              ? 'Nama wajib diisi untuk pengguna baru.'
+                              : selfDowngrade
+                                ? 'Tidak bisa menurunkan/menonaktifkan akun sendiri.'
+                                : undefined);
+
+                          return (
+                            <tr key={`${row.rowNumber}-${row.email}`}>
+                              <td className="font-mono-tabular px-3 py-2 text-slate-500">
+                                #{row.rowNumber}
+                              </td>
+                              <td className="px-3 py-2">
+                                <div className="font-medium text-[#1D2129] dark:text-white">
+                                  {row.name || existing?.name || '-'}
+                                </div>
+                                <div className="text-[11px] text-slate-400">{row.email || '-'}</div>
+                              </td>
+                              <td className="px-3 py-2 whitespace-nowrap">
+                                <span className="font-medium">{ROLE_TEXT[effectiveRole]}</span>
+                                {row.partnerCode && (
+                                  <span className="ml-1.5 font-mono-tabular text-[10px] text-slate-400">
+                                    ({row.partnerCode})
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2 whitespace-nowrap">
+                                {effectiveActive ? (
+                                  <span className="text-[#52C41A]">Aktif</span>
+                                ) : (
+                                  <span className="text-[#FF4D4F]">Nonaktif</span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2">
+                                {errMsg ? (
+                                  <span className="text-[11px] font-medium text-[#FF4D4F]">
+                                    {errMsg}
+                                  </span>
+                                ) : existing ? (
+                                  importMode === 'create_only' ? (
+                                    <span className="text-[11px] text-slate-400">
+                                      Lewati (sudah ada)
+                                    </span>
+                                  ) : (
+                                    <span className="text-[11px] font-medium text-[#1677FF]">
+                                      Perbarui ({existing.userCode})
+                                    </span>
+                                  )
+                                ) : (
+                                  <span className="text-[11px] font-medium text-[#52C41A]">
+                                    Tambah Baru
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  {importRows.length > 100 && (
+                    <p className="text-[11px] text-slate-400">
+                      Menampilkan 100 baris pertama dari {importRows.length} baris dalam pratinjau.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 border-t border-[#E6E8EC] pt-4 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setImportModalOpen(false)}
+                  className="rounded-lg border border-[#E6E8EC] px-4 py-2 text-xs font-medium dark:border-slate-700"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    importingUsers ||
+                    importRows.length === 0 ||
+                    importPreviewStats.createCount + importPreviewStats.updateCount === 0
+                  }
+                  onClick={handleSubmitImport}
+                  className="rounded-lg bg-[#1677FF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0958D9] disabled:opacity-50"
+                >
+                  {importingUsers
+                    ? 'Memproses Import...'
+                    : `Proses Import (${importPreviewStats.createCount + importPreviewStats.updateCount} baris valid)`}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
