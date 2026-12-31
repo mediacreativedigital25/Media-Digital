@@ -62,97 +62,97 @@ function getDefaultSectionForRole(_user: PublicUser): PortalSection {
   return 'overview';
 }
 
-function buildNavHash(state: NavHistoryState): string {
-  if (state.viewMode === 'storefront') return '#/';
+function buildNavPath(state: NavHistoryState): string {
+  if (state.viewMode === 'storefront') return '/';
   if (
     state.activeSection === 'sales_order_create' ||
     (state.activeSection === 'sales_orders' && state.salesOrderRoute.view === 'create')
   ) {
-    return '#/portal/sales-orders/create';
+    return '/portal/sales-orders/create';
   }
   if (state.activeSection === 'sales_orders') {
     if (state.salesOrderRoute.view === 'detail' && state.salesOrderRoute.soId) {
-      return `#/portal/sales-orders/detail/${encodeURIComponent(state.salesOrderRoute.soId)}`;
+      return `/portal/sales-orders/detail/${encodeURIComponent(state.salesOrderRoute.soId)}`;
     }
     if (state.salesOrderRoute.view === 'edit' && state.salesOrderRoute.soId) {
-      return `#/portal/sales-orders/edit/${encodeURIComponent(state.salesOrderRoute.soId)}`;
+      return `/portal/sales-orders/edit/${encodeURIComponent(state.salesOrderRoute.soId)}`;
     }
-    return '#/portal/sales-orders';
+    return '/portal/sales-orders';
   }
   if (state.activeSection === 'invoices') {
     const invRoute = state.salesInvoiceRoute ?? { view: 'list' };
     if (invRoute.view === 'create') {
-      return '#/portal/invoices/create';
+      return '/portal/invoices/create';
     }
     if (invRoute.view === 'detail' && invRoute.invoiceId) {
-      return `#/portal/invoices/detail/${encodeURIComponent(invRoute.invoiceId)}`;
+      return `/portal/invoices/detail/${encodeURIComponent(invRoute.invoiceId)}`;
     }
-    return '#/portal/invoices';
+    return '/portal/invoices';
   }
   if (state.activeSection === 'billing_list') {
-    return '#/portal/billing-list';
+    return '/portal/billing-list';
   }
   if (state.activeSection === 'receive_payment') {
     const payRoute = state.paymentRoute ?? { view: 'list' };
     if (payRoute.view === 'create') {
-      return '#/portal/payments/create';
+      return '/portal/payments/create';
     }
     if (payRoute.view === 'detail' && payRoute.paymentId) {
-      return `#/portal/payments/detail/${encodeURIComponent(payRoute.paymentId)}`;
+      return `/portal/payments/detail/${encodeURIComponent(payRoute.paymentId)}`;
     }
-    return '#/portal/payments';
+    return '/portal/payments';
   }
   if (state.activeSection === 'cash_bank') {
-    return '#/portal/cash-bank';
+    return '/portal/cash-bank';
   }
   if (state.activeSection === 'cash_transactions') {
-    return '#/portal/cash-transactions';
+    return '/portal/cash-transactions';
   }
   if (state.activeSection === 'sales_report') {
-    return '#/portal/sales-report';
+    return '/portal/sales-report';
   }
   if (state.activeSection === 'sales_by_line_report') {
     const sblRoute = state.salesByLineRoute ?? { view: 'report' };
     return sblRoute.view === 'targets'
-      ? '#/portal/sales-by-line-report/targets'
-      : '#/portal/sales-by-line-report';
+      ? '/portal/sales-by-line-report/targets'
+      : '/portal/sales-by-line-report';
   }
   if (state.activeSection === 'sold_products_report') {
-    return '#/portal/sold-products-report';
+    return '/portal/sold-products-report';
   }
   if (state.activeSection === 'partner_sales_report') {
-    return '#/portal/partner-sales-report';
+    return '/portal/partner-sales-report';
   }
   if (state.activeSection === 'financial_report') {
-    return '#/portal/financial-report';
+    return '/portal/financial-report';
   }
   if (state.activeSection === 'products') {
     const prodRoute = state.productRoute ?? { view: 'list' };
     if (prodRoute.view === 'create') {
-      return '#/portal/products/create';
+      return '/portal/products/create';
     }
     if (prodRoute.view === 'edit' && prodRoute.productId) {
-      return `#/portal/products/edit/${encodeURIComponent(prodRoute.productId)}`;
+      return `/portal/products/edit/${encodeURIComponent(prodRoute.productId)}`;
     }
-    return '#/portal/products';
+    return '/portal/products';
   }
   if (state.activeSection === 'product_categories') {
-    return '#/portal/product-categories';
+    return '/portal/product-categories';
   }
   if (state.activeSection === 'expenses') {
     const expRoute = state.expenseRoute ?? { view: 'list' };
     if (expRoute.view === 'create') {
-      return '#/portal/expenses/create';
+      return '/portal/expenses/create';
     }
     if (expRoute.view === 'edit' && expRoute.expenseId) {
-      return `#/portal/expenses/edit/${encodeURIComponent(expRoute.expenseId)}`;
+      return `/portal/expenses/edit/${encodeURIComponent(expRoute.expenseId)}`;
     }
-    return '#/portal/expenses';
+    return '/portal/expenses';
   }
   if (state.activeSection === 'homepage_media') {
-    return '#/portal/homepage-media';
+    return '/portal/homepage-media';
   }
-  return `#/portal/${state.activeSection}`;
+  return `/portal/${state.activeSection}`;
 }
 
 function isSameNavState(a: NavHistoryState, b: NavHistoryState): boolean {
@@ -214,8 +214,8 @@ const VALID_PORTAL_SECTIONS = new Set<PortalSection>([
   'infrastructure',
 ]);
 
-function parseNavFromHash(hash: string): NavHistoryState {
-  const cleaned = hash.replace(/^#\/?/, '');
+function parseNavFromPath(pathname: string): NavHistoryState {
+  const cleaned = pathname.replace(/^\/+/, '');
   if (!cleaned || !cleaned.startsWith('portal/')) {
     return {
       viewMode: 'storefront',
@@ -581,27 +581,37 @@ export default function App() {
     setSalesByLineRoute(resolvedSalesByLineRoute);
     navStateRef.current = normalizedNext;
 
-    const targetHash = buildNavHash(normalizedNext);
+    const targetPath = buildNavPath(normalizedNext);
     if (replace) {
-      window.history.replaceState(normalizedNext, '', targetHash);
+      window.history.replaceState(normalizedNext, '', targetPath);
     } else if (!isSameNavState(prev, normalizedNext)) {
-      window.history.pushState(normalizedNext, '', targetHash);
+      window.history.pushState(normalizedNext, '', targetPath);
     }
   }, []);
 
   useEffect(() => {
-    const initial: NavHistoryState = {
-      viewMode: 'storefront',
-      activeSection: 'overview',
-      salesOrderRoute: { view: 'list' },
-      salesInvoiceRoute: { view: 'list' },
-      paymentRoute: { view: 'list' },
-    };
-    window.history.replaceState(initial, '', '#/');
+    const initialCandidate = parseNavFromPath(window.location.pathname);
+    const initial: NavHistoryState =
+      initialCandidate.viewMode === 'portal'
+        ? initialCandidate
+        : {
+            viewMode: 'storefront',
+            activeSection: 'overview',
+            salesOrderRoute: { view: 'list' },
+            salesInvoiceRoute: { view: 'list' },
+            paymentRoute: { view: 'list' },
+          };
+    setViewMode(initial.viewMode);
+    setActiveSection(initial.activeSection);
+    setSalesOrderRoute(initial.salesOrderRoute);
+    setSalesInvoiceRoute(initial.salesInvoiceRoute ?? { view: 'list' });
+    setPaymentRoute(initial.paymentRoute ?? { view: 'list' });
+    navStateRef.current = initial;
+    window.history.replaceState(initial, '', buildNavPath(initial));
 
     const handlePopState = (event: PopStateEvent) => {
       const candidate =
-        (event.state as NavHistoryState | null) ?? parseNavFromHash(window.location.hash);
+        (event.state as NavHistoryState | null) ?? parseNavFromPath(window.location.pathname);
 
       if (
         candidate.viewMode === 'portal' &&
@@ -620,7 +630,7 @@ export default function App() {
         setSalesInvoiceRoute({ view: 'list' });
         setPaymentRoute({ view: 'list' });
         setSalesByLineRoute({ view: 'report' });
-        window.history.replaceState(safeState, '', '#/');
+        window.history.replaceState(safeState, '', '/');
         return;
       }
 
