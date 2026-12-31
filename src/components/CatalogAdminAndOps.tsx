@@ -2071,14 +2071,36 @@ add_action('transition_post_status', function ($new_status, $old_status, $post) 
   if (!$post || $post->post_type !== 'post') return; // ganti 'post' jika pakai Custom Post Type
 
   $author = get_userdata($post->post_author);
+  $post_categories = [];
+  $post_category_slugs = [];
+  $taxonomies = ($post->post_type === 'post')
+    ? ['category']
+    : array_values(array_filter(
+        get_object_taxonomies($post->post_type, 'names'),
+        function ($tax) {
+          return !in_array($tax, ['post_tag', 'post_format', 'language', 'term_language'], true) && is_taxonomy_hierarchical($tax);
+        }
+      ));
+  foreach ($taxonomies as $tax) {
+    $terms = get_the_terms($post->ID, $tax);
+    if (!empty($terms) && !is_wp_error($terms)) {
+      foreach ($terms as $term) {
+        $post_categories[] = html_entity_decode($term->name, ENT_QUOTES, 'UTF-8');
+        $post_category_slugs[] = $term->slug;
+      }
+    }
+  }
+
   $payload = [
-    'post_id'         => (string) $post->ID,
-    'post_title'      => html_entity_decode(get_the_title($post), ENT_QUOTES, 'UTF-8'),
-    'post_url'        => get_permalink($post),
-    'post_status'     => $new_status,
-    'post_date'       => get_the_date('Y-m-d', $post),
-    'author_email'    => $author ? $author->user_email : '',
-    'author_username' => $author ? $author->user_login : '',
+    'post_id'             => (string) $post->ID,
+    'post_title'          => html_entity_decode(get_the_title($post), ENT_QUOTES, 'UTF-8'),
+    'post_url'            => get_permalink($post),
+    'post_status'         => $new_status,
+    'post_date'           => get_the_date('Y-m-d', $post),
+    'post_categories'     => array_values(array_unique($post_categories)),
+    'post_category_slugs' => array_values(array_unique($post_category_slugs)),
+    'author_email'        => $author ? $author->user_email : '',
+    'author_username'     => $author ? $author->user_login : '',
     // Opsional: 'partner_code' => get_user_meta($post->post_author, 'partner_code', true),
   ];
 

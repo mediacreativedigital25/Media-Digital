@@ -2677,6 +2677,28 @@ async function startServer(): Promise<void> {
       const authorUsername = asStr(body.author_username ?? body.authorUsername, 120);
       const partnerCode = asStr(body.partner_code ?? body.partnerCode, 60);
 
+      const toStrArray = (val: unknown): string[] => {
+        if (Array.isArray(val)) {
+          return val
+            .map((v) => asStr(v, 100))
+            .filter(Boolean)
+            .slice(0, 20);
+        }
+        if (typeof val === 'string') {
+          return val
+            .split(',')
+            .map((v) => v.trim().slice(0, 100))
+            .filter(Boolean)
+            .slice(0, 20);
+        }
+        return [];
+      };
+      const rawCategoryNames = toStrArray(body.post_categories ?? body.categories ?? body.category);
+      const rawCategorySlugs = toStrArray(body.post_category_slugs ?? body.category_slugs);
+      const postCategories = [...rawCategoryNames, ...rawCategorySlugs].filter(
+        (v, idx, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === idx,
+      );
+
       if (!wpPostId || !postTitle) {
         res.status(400).json({
           error: 'Field post_id (wpPostId) dan post_title (Nama Mempelai) wajib diisi.',
@@ -2692,6 +2714,8 @@ async function startServer(): Promise<void> {
         authorEmail: authorEmail || undefined,
         authorUsername: authorUsername || undefined,
         partnerCode: partnerCode || undefined,
+        postCategories: postCategories.length > 0 ? postCategories : undefined,
+        displayCategories: rawCategoryNames.length > 0 ? rawCategoryNames : undefined,
       });
 
       let notificationStatus: string = 'skipped';
@@ -2769,6 +2793,7 @@ async function startServer(): Promise<void> {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Gagal memproses webhook WordPress.';
       const statusCode = message.includes('tidak ditemukan') ? 422 : 400;
+      console.warn('[WP Webhook Error]', statusCode, message);
       res.status(statusCode).json({ error: message });
     }
   });

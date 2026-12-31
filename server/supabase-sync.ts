@@ -145,6 +145,24 @@ async function fetchAllRows<T = Record<string, unknown>>(
   return all;
 }
 
+const MISSING_COLUMN_REGEX = /Could not find the '([^']+)' column of '[^']+' in the schema cache/i;
+
+function omitColumns(
+  rows: Record<string, unknown>[],
+  columnsToOmit: Set<string>,
+): Record<string, unknown>[] {
+  if (columnsToOmit.size === 0) return rows;
+  return rows.map((row) => {
+    const next: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(row)) {
+      if (!columnsToOmit.has(k)) {
+        next[k] = v;
+      }
+    }
+    return next;
+  });
+}
+
 async function upsertInChunks(
   supabase: SupabaseClient,
   table: string,
@@ -152,12 +170,36 @@ async function upsertInChunks(
   conflictColumn = 'id',
 ): Promise<void> {
   if (rows.length === 0) return;
+  const skippedColumns = new Set<string>();
+
   for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
-    const chunk = rows.slice(i, i + CHUNK_SIZE);
-    const { error } = await supabase
-      .from(table)
-      .upsert(chunk, { onConflict: conflictColumn });
-    assertNoError(error, `upsert ${table}`);
+    let chunk = omitColumns(rows.slice(i, i + CHUNK_SIZE), skippedColumns);
+
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const { error } = await supabase
+        .from(table)
+        .upsert(chunk, { onConflict: conflictColumn });
+
+      if (!error) break;
+
+      const match =
+        error.code === 'PGRST204' ? error.message?.match(MISSING_COLUMN_REGEX) : null;
+      const missingCol = match?.[1];
+
+      if (missingCol && !skippedColumns.has(missingCol)) {
+        skippedColumns.add(missingCol);
+        console.warn(
+          `[Supabase upsert ${table}] Kolom '${missingCol}' belum ada di schema cache Supabase (PGRST204). Dilewati sementara; jalankan ulang supabase/schema.sql di SQL Editor Supabase.`,
+        );
+        chunk = omitColumns(chunk, skippedColumns);
+        if (chunk.length === 0 || Object.keys(chunk[0]).length === 0) {
+          assertNoError(error, `upsert ${table}`);
+        }
+        continue;
+      }
+
+      assertNoError(error, `upsert ${table}`);
+    }
   }
 }
 

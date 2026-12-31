@@ -4179,6 +4179,8 @@ class StoreRepository {
     authorEmail?: string;
     authorUsername?: string;
     partnerCode?: string;
+    postCategories?: string[];
+    displayCategories?: string[];
   }): Promise<{
     salesOrder: SalesOrder;
     salesInvoice?: SalesInvoice;
@@ -4213,45 +4215,110 @@ class StoreRepository {
       };
     }
 
-    // Match active Partner user
+    // Match active Partner user first; fall back to active Admin / Super Admin (e.g. direct posting or testing)
     const activePartners = this.state.users.filter(
       (u) => u.role === 'partner' && u.isActive,
+    );
+    const activeAdmins = this.state.users.filter(
+      (u) => (u.role === 'super_admin' || u.role === 'admin') && u.isActive,
     );
     const cleanPartnerCode = input.partnerCode?.trim().toUpperCase() || '';
     const cleanEmail = input.authorEmail?.trim().toLowerCase() || '';
     const cleanUsername = input.authorUsername?.trim() || '';
     const normUsername = cleanUsername.toLowerCase().replace(/[^a-z0-9]/g, '');
 
-    let partner: StoredUser | undefined;
-    if (cleanPartnerCode) {
-      partner = activePartners.find(
-        (u) => u.partnerCode?.trim().toUpperCase() === cleanPartnerCode,
-      );
-    }
-    if (!partner && cleanEmail) {
-      partner = activePartners.find((u) => u.email.trim().toLowerCase() === cleanEmail);
-    }
-    if (!partner && cleanUsername) {
-      const upperUser = cleanUsername.toUpperCase();
-      partner = activePartners.find((u) => {
-        if (u.partnerCode?.trim().toUpperCase() === upperUser) return true;
-        const emailLocal = u.email.split('@')[0]?.toLowerCase() || '';
-        if (emailLocal && emailLocal === cleanUsername.toLowerCase()) return true;
-        const normName = u.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-        return Boolean(normUsername && normName && normName === normUsername);
-      });
-    }
+    const findMatchingUser = (candidates: StoredUser[]): StoredUser | undefined => {
+      let found: StoredUser | undefined;
+      if (cleanPartnerCode) {
+        found = candidates.find(
+          (u) => u.partnerCode?.trim().toUpperCase() === cleanPartnerCode,
+        );
+      }
+      if (!found && cleanEmail) {
+        found = candidates.find((u) => u.email.trim().toLowerCase() === cleanEmail);
+      }
+      if (!found && cleanUsername) {
+        const upperUser = cleanUsername.toUpperCase();
+        found = candidates.find((u) => {
+          if (u.partnerCode?.trim().toUpperCase() === upperUser) return true;
+          const emailLocal = u.email.split('@')[0]?.toLowerCase() || '';
+          if (emailLocal && emailLocal === cleanUsername.toLowerCase()) return true;
+          const normName = u.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+          return Boolean(normUsername && normName && normName === normUsername);
+        });
+      }
+      return found;
+    };
 
-    if (!partner) {
+    const matchedUser = findMatchingUser(activePartners) || findMatchingUser(activeAdmins);
+
+    if (!matchedUser) {
       throw new Error(
-        `Partner aktif tidak ditemukan untuk data pengirim WordPress (kode: "${cleanPartnerCode || '-'}", email: "${cleanEmail || '-'}", username: "${cleanUsername || '-'}").`,
+        `Akun aktif (Partner/Admin/Super Admin) tidak ditemukan untuk data pengirim WordPress (kode: "${cleanPartnerCode || '-'}", email: "${cleanEmail || '-'}", username: "${cleanUsername || '-'}").`,
       );
     }
 
-    // Lookup Queinvite Partner Service product (HET)
-    let product = this.state.products.find(
-      (p) => p.isActive && p.name.trim().toLowerCase() === 'queinvite partner service',
-    );
+    const isPartnerRole = matchedUser.role === 'partner';
+
+    // Match product by WordPress post category (e.g. "Non Foto", "Video", "Premium") first,
+    // falling back to the default "Queinvite Partner Service" product when no specific match exists.
+    const normalizeToken = (val: string) =>
+      val
+        .toLowerCase()
+        .replace(/[-_]+/g, ' ')
+        .replace(/[^a-z0-9\s]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const GENERIC_CATEGORIES = new Set(['uncategorized', 'tak berkategori', 'umum', 'default']);
+    const incomingCategories = (input.postCategories || [])
+      .map((c) => normalizeToken(c))
+      .filter((c) => c.length >= 2 && !GENERIC_CATEGORIES.has(c));
+
+    let product: Product | undefined;
+    if (incomingCategories.length > 0) {
+      let bestScore = 0;
+      let bestLen = 0;
+      for (const candidate of this.state.products) {
+        if (!candidate.isActive) continue;
+        const pSku = candidate.sku ? normalizeToken(candidate.sku) : '';
+        const pSlug = normalizeToken(candidate.slug);
+        const pName = normalizeToken(candidate.name);
+        const pCat = normalizeToken(candidate.category || '');
+        const lineBonus = candidate.businessLineKey === 'queinvite' ? 5 : 0;
+
+        for (const cat of incomingCategories) {
+          let score = 0;
+          if (pSku && pSku === cat) {
+            score = 100 + lineBonus;
+          } else if (pSlug && pSlug === cat) {
+            score = 95 + lineBonus;
+          } else if (pName === cat) {
+            score = 90 + lineBonus;
+          } else if (pCat && pCat === cat) {
+            score = 80 + lineBonus;
+          } else if (
+            candidate.businessLineKey === 'queinvite' &&
+            cat.length >= 4 &&
+            (pName.includes(cat) || pCat.includes(cat))
+          ) {
+            score = 60 + lineBonus;
+          }
+
+          if (score > bestScore || (score > 0 && score === bestScore && cat.length > bestLen)) {
+            bestScore = score;
+            bestLen = cat.length;
+            product = candidate;
+          }
+        }
+      }
+    }
+
+    if (!product) {
+      product = this.state.products.find(
+        (p) => p.isActive && p.name.trim().toLowerCase() === 'queinvite partner service',
+      );
+    }
     if (!product) {
       product = this.state.products.find(
         (p) => p.name.trim().toLowerCase() === 'queinvite partner service',
@@ -4285,7 +4352,7 @@ class StoreRepository {
     }
 
     const subtotalAmount = Math.max(0, Math.round(product.price));
-    const discountAmount = calculateUserDiscountForLines(partner, [
+    const discountAmount = calculateUserDiscountForLines(matchedUser, [
       { businessLineKey: product.businessLineKey, subtotal: subtotalAmount },
     ]);
     const totalAmount = Math.max(0, subtotalAmount - discountAmount);
@@ -4326,13 +4393,13 @@ class StoreRepository {
       soDate: effectiveSoDate,
       businessLineKey: product.businessLineKey,
       businessLineName: product.businessLineName,
-      customerCode: partner.userCode,
-      customerName: partner.name,
-      customerEmail: partner.email.trim().toLowerCase(),
-      customerPhone: partner.phone.trim(),
-      partnerCode: partner.partnerCode,
-      partnerId: partner.id,
-      partnerName: partner.name,
+      customerCode: matchedUser.userCode,
+      customerName: matchedUser.name,
+      customerEmail: matchedUser.email.trim().toLowerCase(),
+      customerPhone: matchedUser.phone.trim(),
+      partnerCode: isPartnerRole ? matchedUser.partnerCode : undefined,
+      partnerId: isPartnerRole ? matchedUser.id : undefined,
+      partnerName: isPartnerRole ? matchedUser.name : undefined,
       source: 'wordpress',
       clientName: postTitle,
       wpPostId,
@@ -4342,7 +4409,11 @@ class StoreRepository {
       subtotalAmount,
       discountAmount,
       totalAmount,
-      notes: `Order otomatis dari WordPress · Mempelai: ${postTitle} · Post #${wpPostId}`,
+      notes: `Order otomatis dari WordPress · Mempelai: ${postTitle}${
+        input.displayCategories && input.displayCategories.length > 0
+          ? ` · Kategori: ${input.displayCategories.join(', ')}`
+          : ''
+      } · Post #${wpPostId}`,
       status: 'confirmed',
       createdBy: 'WordPress Webhook',
       createdAt: nowIso,
@@ -4353,8 +4424,8 @@ class StoreRepository {
       id: 'system-wp-webhook',
       userCode: 'SYS-WP',
       name: 'WordPress Auto-Invoice',
-      email: partner.email.trim().toLowerCase(),
-      phone: partner.phone.trim(),
+      email: matchedUser.email.trim().toLowerCase(),
+      phone: matchedUser.phone.trim(),
       role: 'super_admin',
       isActive: true,
       createdAt: nowIso,

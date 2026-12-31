@@ -518,3 +518,6 @@ begin
   end if;
 end
 $$;
+
+-- Segarkan schema cache PostgREST agar kolom baru (seperti sku, track_stock, stock) langsung terbaca
+notify pgrst, 'reload schema';
