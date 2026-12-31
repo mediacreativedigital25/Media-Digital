@@ -456,6 +456,29 @@ alter table mcd_notifications enable row level security;
 alter table mcd_app_settings enable row level security;
 alter table mcd_state_snapshot enable row level security;
 
+-- Explicit privileges for the backend (service_role). Safe to re-run.
+grant usage on schema public to service_role;
+
+grant select, insert, update, delete on table
+  mcd_business_lines,
+  mcd_product_categories,
+  mcd_products,
+  mcd_users,
+  mcd_cash_bank_accounts,
+  mcd_orders,
+  mcd_sales_orders,
+  mcd_sales_invoices,
+  mcd_invoice_payments,
+  mcd_costs,
+  mcd_expense_transactions,
+  mcd_commissions,
+  mcd_sales_targets,
+  mcd_media_assets,
+  mcd_notifications,
+  mcd_app_settings,
+  mcd_state_snapshot
+to service_role;
+
 -- ----------------------------------------------------------------------------
 -- 16. Supabase Storage Bucket (Media Produk, Foto Beranda, Logo, Bukti Bayar)
 -- Catatan: Upload dilakukan lewat backend (service_role). URL gambar dapat
