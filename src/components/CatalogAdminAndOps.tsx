@@ -248,6 +248,43 @@ export function CatalogAdminAndOps({
   const [copiedWpUsersUrl, setCopiedWpUsersUrl] = useState(false);
   const [copiedWpSnippet, setCopiedWpSnippet] = useState(false);
   const [infraBusy, setInfraBusy] = useState<string | null>(null);
+  const [wpLogs, setWpLogs] = useState<
+    Array<{
+      id: string;
+      at: string;
+      statusCode: number;
+      outcome: 'created' | 'duplicate' | 'skipped' | 'error';
+      postId?: string;
+      postType?: string;
+      postTitle?: string;
+      authorEmail?: string;
+      soNumber?: string;
+      invoiceNumber?: string;
+      message: string;
+    }>
+  >([]);
+  const [loadingWpLogs, setLoadingWpLogs] = useState(false);
+
+  async function fetchWpLogs() {
+    if (!authToken) return;
+    setLoadingWpLogs(true);
+    try {
+      const res = await apiFetch<{ logs: typeof wpLogs }>('/api/integrations/wordpress/logs', {
+        token: authToken,
+      });
+      setWpLogs(Array.isArray(res.logs) ? res.logs : []);
+    } catch {
+      // silent
+    } finally {
+      setLoadingWpLogs(false);
+    }
+  }
+
+  useEffect(() => {
+    if (section === 'infrastructure') {
+      void fetchWpLogs();
+    }
+  }, [section, authToken]);
 
   // Standardized filter & search state per section
   const [prodSearch, setProdSearch] = useState('');
@@ -2065,10 +2102,16 @@ if (!defined('QUEINVITE_WP_WEBHOOK_SECRET')) {
   define('QUEINVITE_WP_WEBHOOK_SECRET', 'ISI_DENGAN_WP_WEBHOOK_SECRET');
 }
 
-// 1. Otomatis konfirmasi SO, terbitkan Invoice & kirim notifikasi WA saat Partner publish undangan baru
-add_action('transition_post_status', function ($new_status, $old_status, $post) {
-  if ($new_status !== 'publish' || $old_status === 'publish') return;
-  if (!$post || $post->post_type !== 'post') return; // ganti 'post' jika pakai Custom Post Type
+// 1. Otomatis konfirmasi SO, terbitkan Invoice & kirim notifikasi WA saat undangan dipublish
+// Menggunakan wp_after_insert_post (WP 5.6+) agar judul & kategori postingan sudah tersimpan penuh.
+$queinvite_send_post_webhook = function ($post_id, $post, $update, $post_before) {
+  if (!$post || $post->post_status !== 'publish') return;
+  if ($post_before && $post_before->post_status === 'publish') return; // cegah kirim ulang saat edit
+  if (wp_is_post_revision($post_id) || wp_is_post_autosave($post_id)) return;
+
+  // Mendukung post standar & CPT undangan umum di WeddingSaaS (tambahkan slug CPT Anda jika berbeda)
+  $allowed_types = ['post', 'invitation', 'invitations', 'undangan', 'wedding'];
+  if (!in_array($post->post_type, $allowed_types, true)) return;
 
   $author = get_userdata($post->post_author);
   $post_categories = [];
@@ -2093,9 +2136,10 @@ add_action('transition_post_status', function ($new_status, $old_status, $post) 
 
   $payload = [
     'post_id'             => (string) $post->ID,
+    'post_type'           => (string) $post->post_type,
     'post_title'          => html_entity_decode(get_the_title($post), ENT_QUOTES, 'UTF-8'),
     'post_url'            => get_permalink($post),
-    'post_status'         => $new_status,
+    'post_status'         => (string) $post->post_status,
     'post_date'           => get_the_date('Y-m-d', $post),
     'post_categories'     => array_values(array_unique($post_categories)),
     'post_category_slugs' => array_values(array_unique($post_category_slugs)),
@@ -2113,7 +2157,8 @@ add_action('transition_post_status', function ($new_status, $old_status, $post) 
     ],
     'body' => wp_json_encode($payload),
   ]);
-}, 10, 3);
+};
+add_action('wp_after_insert_post', $queinvite_send_post_webhook, 20, 4);
 
 // 2. Sinkronisasi otomatis user WordPress ber-role "author" menjadi Partner (tanpa password)
 if (!function_exists('queinvite_sync_single_author')) {
@@ -2143,7 +2188,7 @@ if (!function_exists('queinvite_sync_single_author')) {
 add_action('user_register', 'queinvite_sync_single_author', 10, 1);
 add_action('set_user_role', 'queinvite_sync_single_author', 10, 1);
 
-// 3. Sinkronisasi batch awal semua user "author" lama (khusus Admin WordPress)
+// 3. Halaman Admin WP: Tes Webhook & Sinkronisasi Batch Author lama
 // Setelah kode dipasang, buka URL: /wp-admin/users.php?page=queinvite-sync-authors
 add_action('admin_menu', function () {
   add_users_page(
@@ -2153,7 +2198,35 @@ add_action('admin_menu', function () {
     'queinvite-sync-authors',
     function () {
       if (!current_user_can('manage_options')) return;
-      echo '<div class="wrap"><h1>Sinkronisasi Author → Partner</h1>';
+      echo '<div class="wrap"><h1>Sinkronisasi & Tes Webhook Queinvite</h1>';
+
+      if (isset($_POST['test_webhook']) && check_admin_referer('queinvite_sync_authors_action')) {
+        $me = wp_get_current_user();
+        $res = wp_remote_post('${wpWebhookUrl}', [
+          'timeout' => 15,
+          'headers' => [
+            'Content-Type'     => 'application/json',
+            'X-Webhook-Secret' => QUEINVITE_WP_WEBHOOK_SECRET,
+          ],
+          'body' => wp_json_encode([
+            'post_id'         => 'TEST-' . time(),
+            'post_type'       => 'post',
+            'post_title'      => 'Tes Koneksi WeddingSaaS',
+            'post_status'     => 'draft',
+            'author_email'    => $me ? $me->user_email : '',
+            'author_username' => $me ? $me->user_login : '',
+          ]),
+        ]);
+        if (is_wp_error($res)) {
+          echo '<div class="notice notice-error"><p>Gagal menghubungi server: ' . esc_html($res->get_error_message()) . '</p></div>';
+        } else {
+          $code = wp_remote_retrieve_response_code($res);
+          $body = wp_remote_retrieve_body($res);
+          $cls = ($code >= 200 && $code < 300) ? 'notice-success' : 'notice-error';
+          echo '<div class="notice ' . $cls . '"><p><strong>HTTP ' . esc_html($code) . ':</strong> ' . esc_html($body) . '</p></div>';
+        }
+      }
+
       if (isset($_POST['run_sync']) && check_admin_referer('queinvite_sync_authors_action')) {
         $authors = get_users(['role' => 'author']);
         $users = [];
@@ -2177,16 +2250,25 @@ add_action('admin_menu', function () {
         if (is_wp_error($res)) {
           echo '<div class="notice notice-error"><p>' . esc_html($res->get_error_message()) . '</p></div>';
         } else {
+          $code = wp_remote_retrieve_response_code($res);
           $data = json_decode(wp_remote_retrieve_body($res), true);
           $msg = isset($data['message']) ? $data['message'] : wp_remote_retrieve_body($res);
-          echo '<div class="notice notice-success"><p>' . esc_html($msg) . '</p></div>';
+          $cls = ($code >= 200 && $code < 300) ? 'notice-success' : 'notice-error';
+          echo '<div class="notice ' . $cls . '"><p><strong>HTTP ' . esc_html($code) . ':</strong> ' . esc_html($msg) . '</p></div>';
         }
       }
+
       echo '<form method="post">';
       wp_nonce_field('queinvite_sync_authors_action');
-      echo '<p>Hanya user dengan role <strong>Author</strong> yang akan disalin (Subscriber diabaikan, duplikasi email otomatis dicegah, password tidak disalin).</p>';
-      submit_button('Kirim Semua Author ke Sistem', 'primary', 'run_sync');
-      echo '</form></div>';
+      echo '<p>Klik <strong>Tes Koneksi Webhook</strong> untuk memeriksa apakah server menerima secret dan terhubung dengan benar (status <em>draft</em> tidak membuat SO).</p>';
+      submit_button('Tes Koneksi Webhook', 'secondary', 'test_webhook', false);
+      echo ' &nbsp; ';
+      submit_button('Kirim Semua Author ke Sistem', 'primary', 'run_sync', false);
+      echo '</form>';
+
+      $post_types = get_post_types(['public' => true], 'names');
+      echo '<p style="margin-top:16px;color:#555;">Post Type publik yang terdeteksi di WP ini: <code>' . esc_html(implode(', ', $post_types)) . '</code></p>';
+      echo '</div>';
     }
   );
 });`;
@@ -2383,6 +2465,73 @@ add_action('admin_menu', function () {
           <pre className="font-mono-tabular max-h-80 overflow-auto rounded-lg border border-[#E6E8EC] bg-[#FAFAFB] p-4 text-[11px] leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
             {wpPhpSnippet}
           </pre>
+
+          <div className="border-t border-[#E6E8EC] pt-4 dark:border-slate-800">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Log Penerimaan Webhook Terakhir
+              </div>
+              <button
+                type="button"
+                onClick={() => void fetchWpLogs()}
+                disabled={loadingWpLogs}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E8EC] px-2.5 py-1 text-[11px] font-medium hover:bg-[#F5F6F8] disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800"
+              >
+                <RefreshCw className={`h-3 w-3 ${loadingWpLogs ? 'animate-spin' : ''}`} />
+                <span>Muat Ulang</span>
+              </button>
+            </div>
+            {wpLogs.length === 0 ? (
+              <p className="text-[11px] text-slate-500">
+                Belum ada permintaan webhook WordPress yang masuk ke server sejak restart terakhir.
+              </p>
+            ) : (
+              <div className="max-h-56 overflow-auto rounded-lg border border-[#E6E8EC] dark:border-slate-800">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="sticky top-0 border-b border-[#E6E8EC] bg-[#FAFAFB] text-slate-500 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-400">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">Waktu</th>
+                      <th className="px-3 py-2 font-medium">Status</th>
+                      <th className="px-3 py-2 font-medium">Post / Tipe</th>
+                      <th className="px-3 py-2 font-medium">Pengirim</th>
+                      <th className="px-3 py-2 font-medium">Keterangan</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E6E8EC] dark:divide-slate-800">
+                    {wpLogs.map((log) => (
+                      <tr key={log.id}>
+                        <td className="font-mono-tabular whitespace-nowrap px-3 py-2 text-slate-500">
+                          {formatDateTime(log.at)}
+                        </td>
+                        <td className="font-mono-tabular whitespace-nowrap px-3 py-2 font-semibold">
+                          <span
+                            className={
+                              log.outcome === 'created' || log.outcome === 'duplicate'
+                                ? 'text-[#52C41A]'
+                                : log.outcome === 'skipped'
+                                  ? 'text-[#FAAD14]'
+                                  : 'text-[#FF4D4F]'
+                            }
+                          >
+                            HTTP {log.statusCode}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-slate-700 dark:text-slate-200">
+                          {log.postId ? `#${log.postId}` : '-'}
+                          {log.postType ? ` (${log.postType})` : ''}
+                          {log.postTitle ? ` · ${log.postTitle}` : ''}
+                        </td>
+                        <td className="px-3 py-2 text-slate-500">{log.authorEmail || '-'}</td>
+                        <td className="px-3 py-2 text-slate-600 dark:text-slate-300">
+                          {log.message}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

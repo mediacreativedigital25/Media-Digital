@@ -2617,11 +2617,55 @@ async function startServer(): Promise<void> {
   );
 
   // ── WordPress Queinvite Partner Realtime Webhooks ──────────────────────────
+  interface WpWebhookLogEntry {
+    id: string;
+    at: string;
+    statusCode: number;
+    outcome: 'created' | 'duplicate' | 'skipped' | 'error';
+    postId?: string;
+    postType?: string;
+    postTitle?: string;
+    authorEmail?: string;
+    soNumber?: string;
+    invoiceNumber?: string;
+    message: string;
+  }
+  const wpWebhookLogs: WpWebhookLogEntry[] = [];
+  const pushWpWebhookLog = (entry: Omit<WpWebhookLogEntry, 'id' | 'at'>) => {
+    wpWebhookLogs.unshift({
+      id: `wpl-${crypto.randomUUID().slice(0, 8)}`,
+      at: new Date().toISOString(),
+      ...entry,
+    });
+    if (wpWebhookLogs.length > 30) {
+      wpWebhookLogs.length = 30;
+    }
+    const summary = `[WP Webhook] ${entry.statusCode} ${entry.outcome} post=#${entry.postId || '-'} type=${entry.postType || '-'} author=${entry.authorEmail || '-'} — ${entry.message}`;
+    if (entry.outcome === 'error') {
+      console.warn(summary);
+    } else {
+      console.info(summary);
+    }
+  };
+
+  app.get(
+    '/api/integrations/wordpress/logs',
+    requireAuth,
+    requireRole(['super_admin', 'admin']),
+    (_req: AuthenticatedRequest, res: Response) => {
+      res.json({ logs: wpWebhookLogs });
+    },
+  );
+
   const verifyWpWebhookSecret = (req: Request, res: Response): boolean => {
     const expectedSecret = process.env.WP_WEBHOOK_SECRET?.trim() || '';
     if (!expectedSecret) {
+      const msg = 'WP_WEBHOOK_SECRET belum dikonfigurasi di server.';
+      if (req.path.includes('/queinvite')) {
+        pushWpWebhookLog({ statusCode: 503, outcome: 'error', message: msg });
+      }
       res.status(503).json({
-        error: 'WP_WEBHOOK_SECRET belum dikonfigurasi di server.',
+        error: msg,
       });
       return false;
     }
@@ -2640,6 +2684,12 @@ async function startServer(): Promise<void> {
       expectedBuf.length !== providedBuf.length ||
       !crypto.timingSafeEqual(expectedBuf, providedBuf)
     ) {
+      const msg = providedSecret
+        ? 'Header X-Webhook-Secret tidak cocok dengan WP_WEBHOOK_SECRET server.'
+        : 'Header X-Webhook-Secret tidak terkirim.';
+      if (req.path.includes('/queinvite')) {
+        pushWpWebhookLog({ statusCode: 401, outcome: 'error', message: msg });
+      }
       res.status(401).json({ error: 'Webhook secret tidak valid.' });
       return false;
     }
@@ -2649,31 +2699,42 @@ async function startServer(): Promise<void> {
   app.post('/api/webhooks/wordpress/queinvite', async (req: Request, res: Response) => {
     if (!verifyWpWebhookSecret(req, res)) return;
 
-    try {
-      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
-        string,
-        unknown
-      >;
-      const asStr = (val: unknown, maxLen = 300): string => {
-        if (typeof val === 'number' && Number.isFinite(val)) return String(val).slice(0, maxLen);
-        if (typeof val === 'string') return val.trim().slice(0, maxLen);
-        return '';
-      };
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const asStr = (val: unknown, maxLen = 300): string => {
+      if (typeof val === 'number' && Number.isFinite(val)) return String(val).slice(0, maxLen);
+      if (typeof val === 'string') return val.trim().slice(0, maxLen);
+      return '';
+    };
+    const postType = asStr(body.post_type ?? body.postType, 80);
+    const wpPostId = asStr(body.post_id ?? body.wpPostId ?? body.id, 80);
+    const postTitle = asStr(body.post_title ?? body.title ?? body.clientName, 200);
+    const authorEmail = asStr(body.author_email ?? body.authorEmail, 200);
 
+    try {
       const postStatus = asStr(body.post_status ?? body.status, 40).toLowerCase();
       if (postStatus && postStatus !== 'publish') {
+        const msg = `post_status "${postStatus}" diabaikan (hanya "publish" yang diproses).`;
+        pushWpWebhookLog({
+          statusCode: 200,
+          outcome: 'skipped',
+          postId: wpPostId || undefined,
+          postType: postType || undefined,
+          postTitle: postTitle || undefined,
+          authorEmail: authorEmail || undefined,
+          message: msg,
+        });
         res.status(200).json({
           skipped: true,
-          reason: `post_status "${postStatus}" diabaikan (hanya "publish" yang diproses).`,
+          reason: msg,
         });
         return;
       }
 
-      const wpPostId = asStr(body.post_id ?? body.wpPostId ?? body.id, 80);
-      const postTitle = asStr(body.post_title ?? body.title ?? body.clientName, 200);
       const postUrl = asStr(body.post_url ?? body.permalink ?? body.wpPostUrl, 500);
       const postDate = asStr(body.post_date ?? body.soDate, 40);
-      const authorEmail = asStr(body.author_email ?? body.authorEmail, 200);
       const authorUsername = asStr(body.author_username ?? body.authorUsername, 120);
       const partnerCode = asStr(body.partner_code ?? body.partnerCode, 60);
 
@@ -2700,8 +2761,18 @@ async function startServer(): Promise<void> {
       );
 
       if (!wpPostId || !postTitle) {
+        const msg = 'Field post_id (wpPostId) dan post_title (Nama Mempelai) wajib diisi.';
+        pushWpWebhookLog({
+          statusCode: 400,
+          outcome: 'error',
+          postId: wpPostId || undefined,
+          postType: postType || undefined,
+          postTitle: postTitle || undefined,
+          authorEmail: authorEmail || undefined,
+          message: msg,
+        });
         res.status(400).json({
-          error: 'Field post_id (wpPostId) dan post_title (Nama Mempelai) wajib diisi.',
+          error: msg,
         });
         return;
       }
@@ -2758,13 +2829,27 @@ async function startServer(): Promise<void> {
         }
       }
 
+      const responseMsg = result.duplicate
+        ? `Order & Invoice untuk Post #${wpPostId} sudah pernah dibuat (${result.salesOrder.soNumber}${result.salesInvoice ? ` / ${result.salesInvoice.invoiceNumber}` : ''}).`
+        : `Sales Order ${result.salesOrder.soNumber} langsung terkonfirmasi dan Invoice ${result.salesInvoice?.invoiceNumber || ''} berhasil diterbitkan.`;
+
+      pushWpWebhookLog({
+        statusCode: result.duplicate ? 200 : 201,
+        outcome: result.duplicate ? 'duplicate' : 'created',
+        postId: wpPostId,
+        postType: postType || undefined,
+        postTitle,
+        authorEmail: authorEmail || undefined,
+        soNumber: result.salesOrder.soNumber,
+        invoiceNumber: result.salesInvoice?.invoiceNumber,
+        message: responseMsg,
+      });
+
       res.status(result.duplicate ? 200 : 201).json({
         ok: true,
         duplicate: result.duplicate,
         notificationStatus,
-        message: result.duplicate
-          ? `Order & Invoice untuk Post #${wpPostId} sudah pernah dibuat (${result.salesOrder.soNumber}${result.salesInvoice ? ` / ${result.salesInvoice.invoiceNumber}` : ''}).`
-          : `Sales Order ${result.salesOrder.soNumber} langsung terkonfirmasi dan Invoice ${result.salesInvoice?.invoiceNumber || ''} berhasil diterbitkan.`,
+        message: responseMsg,
         salesOrder: {
           id: result.salesOrder.id,
           soNumber: result.salesOrder.soNumber,
@@ -2793,7 +2878,15 @@ async function startServer(): Promise<void> {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Gagal memproses webhook WordPress.';
       const statusCode = message.includes('tidak ditemukan') ? 422 : 400;
-      console.warn('[WP Webhook Error]', statusCode, message);
+      pushWpWebhookLog({
+        statusCode,
+        outcome: 'error',
+        postId: wpPostId || undefined,
+        postType: postType || undefined,
+        postTitle: postTitle || undefined,
+        authorEmail: authorEmail || undefined,
+        message,
+      });
       res.status(statusCode).json({ error: message });
     }
   });
