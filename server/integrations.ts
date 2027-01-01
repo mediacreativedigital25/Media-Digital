@@ -17,12 +17,24 @@ export function sanitizeEndpointUrl(raw?: string): string | null {
   if (!raw || typeof raw !== 'string') return null;
   let cleaned = raw.trim().replace(/^['"]+|['"]+$/g, '');
   if (!cleaned) return null;
+
+  // Cloudflare R2 Account ID is always a 32-character hexadecimal string
+  const hexMatch = cleaned.match(/([a-f0-9]{32})/i);
+  if (hexMatch) {
+    const accountId = hexMatch[1].toLowerCase();
+    return `https://${accountId}.r2.cloudflarestorage.com`;
+  }
+
   if (!/^https?:\/\//i.test(cleaned)) {
     cleaned = `https://${cleaned}`;
   }
   try {
     const u = new URL(cleaned);
-    return u.origin;
+    let hostname = u.hostname.toLowerCase();
+    if (!hostname.includes('r2.cloudflarestorage.com') && /^[a-f0-9]{32}$/i.test(hostname)) {
+      hostname = `${hostname}.r2.cloudflarestorage.com`;
+    }
+    return `${u.protocol}//${hostname}`;
   } catch {
     return null;
   }
@@ -253,6 +265,7 @@ export async function uploadRawBufferToCloud(params: {
       region: 'auto',
       endpoint,
       credentials: { accessKeyId, secretAccessKey },
+      forcePathStyle: true,
     });
 
     await s3.send(
@@ -363,7 +376,7 @@ export async function uploadMediaFile(params: {
       '[Cloud Storage] Upload failed:',
       cloudErr instanceof Error ? cloudErr.message : cloudErr,
     );
-    if (isRequireSupabase()) {
+    if (isRequireSupabase() && params.scope !== 'payment_proof') {
       const detail =
         cloudErr instanceof Error ? cloudErr.message : 'Kesalahan koneksi storage cloud';
       throw new Error(
@@ -385,7 +398,7 @@ export async function uploadMediaFile(params: {
     };
   }
 
-  if (isRequireSupabase()) {
+  if (isRequireSupabase() && params.scope !== 'payment_proof') {
     throw new Error(
       'Mode REQUIRE_SUPABASE aktif: upload media ke disk lokal dinonaktifkan. Konfigurasi Cloudflare R2 atau Supabase Storage terlebih dahulu.',
     );
