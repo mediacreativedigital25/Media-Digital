@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AccountSettingsModal } from './components/AccountSettingsModal.tsx';
-import { AuthModal } from './components/AuthModal.tsx';
+import { AuthPage } from './components/AuthPage.tsx';
+import { BusinessSettingsSection } from './components/BusinessSettingsSection.tsx';
 import { CashBankSection } from './components/CashBankSection.tsx';
 import { CashTransactionsSection } from './components/CashTransactionsSection.tsx';
 import { CatalogAdminAndOps, type ProductRouteState } from './components/CatalogAdminAndOps.tsx';
@@ -10,6 +11,7 @@ import { ExpensesSection, type ExpenseRouteState } from './components/ExpensesSe
 import { FinancialReportSection } from './components/FinancialReportSection.tsx';
 import { HomepageMediaSettingsSection } from './components/HomepageMediaSettingsSection.tsx';
 import { InvoiceCancellationSection } from './components/InvoiceCancellationSection.tsx';
+import { LottieSpinner } from './components/LottieSpinner.tsx';
 import { MantisShell, type PortalSection } from './components/MantisShell.tsx';
 import { OrdersAndCommissions } from './components/OrdersAndCommissions.tsx';
 import { OverviewAndFinance } from './components/OverviewAndFinance.tsx';
@@ -47,14 +49,43 @@ import type {
   OrderRecord,
   Product,
   ProductCategory,
+  PublicBusinessSettings,
   PublicUser,
   SalesInvoice,
   SalesOrder,
   SalesTarget,
 } from './types/domain.ts';
 
+const AUTH_TOKEN_STORAGE_KEY = 'mcd_auth_token';
+
+function readStoredAuthToken(): string | null {
+  try {
+    const val = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredAuthToken(token: string): void {
+  try {
+    window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+  } catch {
+    // ignore storage quota / privacy mode errors
+  }
+}
+
+function clearStoredAuthToken(): void {
+  try {
+    window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 interface NavHistoryState {
-  viewMode: 'storefront' | 'portal' | 'pay';
+  viewMode: 'storefront' | 'portal' | 'pay' | 'auth';
+  authTab?: 'login' | 'register';
   activeSection: PortalSection;
   salesOrderRoute: SalesOrderRouteState;
   salesInvoiceRoute?: SalesInvoiceRouteState;
@@ -70,6 +101,9 @@ function getDefaultSectionForRole(_user: PublicUser): PortalSection {
 }
 
 function buildNavPath(state: NavHistoryState): string {
+  if (state.viewMode === 'auth') {
+    return state.authTab === 'register' ? '/auth/register' : '/auth/login';
+  }
   if (state.viewMode === 'pay') {
     return state.publicInvoiceNumber
       ? `/pay/${encodeURIComponent(state.publicInvoiceNumber)}`
@@ -174,6 +208,9 @@ function buildNavPath(state: NavHistoryState): string {
   if (state.activeSection === 'expense_activities') {
     return '/portal/expense-activities';
   }
+  if (state.activeSection === 'business_settings') {
+    return '/portal/business-settings';
+  }
   if (state.activeSection === 'homepage_media') {
     return '/portal/homepage-media';
   }
@@ -193,6 +230,7 @@ function isSameNavState(a: NavHistoryState, b: NavHistoryState): boolean {
   const bSbl = b.salesByLineRoute ?? { view: 'report' };
   return (
     a.viewMode === b.viewMode &&
+    (a.authTab ?? 'login') === (b.authTab ?? 'login') &&
     a.activeSection === b.activeSection &&
     a.salesOrderRoute.view === b.salesOrderRoute.view &&
     (a.salesOrderRoute.soId ?? '') === (b.salesOrderRoute.soId ?? '') &&
@@ -238,6 +276,7 @@ const VALID_PORTAL_SECTIONS = new Set<PortalSection>([
   'media',
   'notifications',
   'business_lines',
+  'business_settings',
   'homepage_media',
   'users',
   'infrastructure',
@@ -246,7 +285,28 @@ const VALID_PORTAL_SECTIONS = new Set<PortalSection>([
 function parseNavFromPath(pathname: string): NavHistoryState {
   const cleaned = pathname.replace(/^\/+/, '');
   const topParts = cleaned.split('/').filter(Boolean);
-  if (topParts[0] === 'pay' || topParts[0] === 'cek-tagihan' || topParts[0] === 'invoice') {
+  const first = (topParts[0] || '').toLowerCase();
+  const second = (topParts[1] || '').toLowerCase();
+  if (
+    first === 'auth' ||
+    first === 'login' ||
+    first === 'register' ||
+    first === 'daftar'
+  ) {
+    const isRegister =
+      first === 'register' ||
+      first === 'daftar' ||
+      (first === 'auth' && (second === 'register' || second === 'daftar'));
+    return {
+      viewMode: 'auth',
+      authTab: isRegister ? 'register' : 'login',
+      activeSection: 'overview',
+      salesOrderRoute: { view: 'list' },
+      salesInvoiceRoute: { view: 'list' },
+      paymentRoute: { view: 'list' },
+    };
+  }
+  if (first === 'pay' || first === 'cek-tagihan' || first === 'invoice') {
     let decodedInvoice: string | undefined;
     if (topParts[1]) {
       decodedInvoice = topParts.slice(1).join('/');
@@ -536,6 +596,15 @@ function parseNavFromPath(pathname: string): NavHistoryState {
       paymentRoute: { view: 'list' },
     };
   }
+  if (head === 'business-settings') {
+    return {
+      viewMode: 'portal',
+      activeSection: 'business_settings',
+      salesOrderRoute: { view: 'list' },
+      salesInvoiceRoute: { view: 'list' },
+      paymentRoute: { view: 'list' },
+    };
+  }
   if (head === 'homepage-media') {
     return {
       viewMode: 'portal',
@@ -558,14 +627,17 @@ function parseNavFromPath(pathname: string): NavHistoryState {
 }
 
 export default function App() {
-  const [viewMode, setViewMode] = useState<'storefront' | 'portal' | 'pay'>('storefront');
-  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<'storefront' | 'portal' | 'pay' | 'auth'>('storefront');
+  const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
+  const [authNotice, setAuthNotice] = useState<string>('');
+  const [authChecking, setAuthChecking] = useState<boolean>(() => Boolean(readStoredAuthToken()));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [isDark, setIsDark] = useState(false);
 
-  // Auth state stored purely in React memory
-  const [authToken, setAuthToken] = useState<string | null>(null);
+  // Auth token persisted in localStorage and verified via /api/auth/me on reload
+  const [authToken, setAuthToken] = useState<string | null>(() => readStoredAuthToken());
   const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
+  const pendingPortalNavRef = useRef<NavHistoryState | null>(null);
   const [activeSection, setActiveSection] = useState<PortalSection>('overview');
   const [salesOrderRoute, setSalesOrderRoute] = useState<SalesOrderRouteState>({ view: 'list' });
   const [salesInvoiceRoute, setSalesInvoiceRoute] = useState<SalesInvoiceRouteState>({
@@ -585,6 +657,7 @@ export default function App() {
   const [partnerCodes, setPartnerCodes] = useState<Array<{ code: string; name: string }>>([]);
   const [publicPaymentMethods, setPublicPaymentMethods] = useState<CashBankAccount[]>([]);
   const [homepageMedia, setHomepageMedia] = useState<HomepageMediaSettings | null>(null);
+  const [businessSettings, setBusinessSettings] = useState<PublicBusinessSettings | null>(null);
 
   // Portal operational state
   const [adminProducts, setAdminProducts] = useState<Product[]>([]);
@@ -628,6 +701,7 @@ export default function App() {
   });
   navStateRef.current = {
     viewMode,
+    authTab,
     activeSection,
     salesOrderRoute,
     salesInvoiceRoute,
@@ -645,8 +719,10 @@ export default function App() {
     const resolvedProductRoute = next.productRoute ?? { view: 'list' };
     const resolvedExpenseRoute = next.expenseRoute ?? { view: 'list' };
     const resolvedSalesByLineRoute = next.salesByLineRoute ?? { view: 'report' };
+    const resolvedAuthTab = next.authTab ?? 'login';
     const normalizedNext: NavHistoryState = {
       ...next,
+      authTab: next.viewMode === 'auth' ? resolvedAuthTab : undefined,
       salesInvoiceRoute: resolvedInvoiceRoute,
       paymentRoute: resolvedPaymentRoute,
       productRoute: resolvedProductRoute,
@@ -658,6 +734,9 @@ export default function App() {
           : undefined,
     };
     setViewMode(normalizedNext.viewMode);
+    if (normalizedNext.viewMode === 'auth') {
+      setAuthTab(resolvedAuthTab);
+    }
     setActiveSection(normalizedNext.activeSection);
     setSalesOrderRoute(normalizedNext.salesOrderRoute);
     setSalesInvoiceRoute(resolvedInvoiceRoute);
@@ -676,27 +755,83 @@ export default function App() {
     }
   }, []);
 
+  const openAuthPage = useCallback(
+    (tab: 'login' | 'register' = 'login', replace = false) => {
+      setAuthNotice('');
+      navigateApp(
+        {
+          viewMode: 'auth',
+          authTab: tab,
+          activeSection: 'overview',
+          salesOrderRoute: { view: 'list' },
+          salesInvoiceRoute: { view: 'list' },
+          paymentRoute: { view: 'list' },
+        },
+        replace,
+      );
+    },
+    [navigateApp],
+  );
+
   useEffect(() => {
     const initialCandidate = parseNavFromPath(window.location.pathname);
+    const storedToken = readStoredAuthToken();
+
     const initial: NavHistoryState =
-      initialCandidate.viewMode === 'portal' || initialCandidate.viewMode === 'pay'
-        ? initialCandidate
+      initialCandidate.viewMode === 'portal' ||
+      initialCandidate.viewMode === 'pay' ||
+      initialCandidate.viewMode === 'auth'
+        ? {
+            ...initialCandidate,
+            salesInvoiceRoute: initialCandidate.salesInvoiceRoute ?? { view: 'list' },
+            paymentRoute: initialCandidate.paymentRoute ?? { view: 'list' },
+            productRoute: initialCandidate.productRoute ?? { view: 'list' },
+            expenseRoute: initialCandidate.expenseRoute ?? { view: 'list' },
+            salesByLineRoute: initialCandidate.salesByLineRoute ?? { view: 'report' },
+          }
         : {
             viewMode: 'storefront',
             activeSection: 'overview',
             salesOrderRoute: { view: 'list' },
             salesInvoiceRoute: { view: 'list' },
             paymentRoute: { view: 'list' },
+            productRoute: { view: 'list' },
+            expenseRoute: { view: 'list' },
+            salesByLineRoute: { view: 'report' },
             publicInvoiceNumber: initialCandidate.publicInvoiceNumber,
           };
-    setViewMode(initial.viewMode);
-    setActiveSection(initial.activeSection);
-    setSalesOrderRoute(initial.salesOrderRoute);
-    setSalesInvoiceRoute(initial.salesInvoiceRoute ?? { view: 'list' });
-    setPaymentRoute(initial.paymentRoute ?? { view: 'list' });
-    setPublicInvoiceNumber(initial.publicInvoiceNumber);
-    navStateRef.current = initial;
-    window.history.replaceState(initial, '', buildNavPath(initial));
+
+    if (!storedToken && initial.viewMode === 'portal') {
+      pendingPortalNavRef.current = initial;
+      const loginState: NavHistoryState = {
+        viewMode: 'auth',
+        authTab: 'login',
+        activeSection: 'overview',
+        salesOrderRoute: { view: 'list' },
+        salesInvoiceRoute: { view: 'list' },
+        paymentRoute: { view: 'list' },
+      };
+      setViewMode('auth');
+      setAuthTab('login');
+      navStateRef.current = loginState;
+      window.history.replaceState(loginState, '', buildNavPath(loginState));
+      setAuthChecking(false);
+    } else {
+      setViewMode(initial.viewMode);
+      if (initial.viewMode === 'auth') {
+        setAuthTab(initial.authTab ?? 'login');
+      }
+      setActiveSection(initial.activeSection);
+      setSalesOrderRoute(initial.salesOrderRoute);
+      setSalesInvoiceRoute(initial.salesInvoiceRoute ?? { view: 'list' });
+      setPaymentRoute(initial.paymentRoute ?? { view: 'list' });
+      setProductRoute(initial.productRoute ?? { view: 'list' });
+      setExpenseRoute(initial.expenseRoute ?? { view: 'list' });
+      setSalesByLineRoute(initial.salesByLineRoute ?? { view: 'report' });
+      setPublicInvoiceNumber(initial.publicInvoiceNumber);
+      navStateRef.current = initial;
+      window.history.replaceState(initial, '', buildNavPath(initial));
+    }
 
     const handlePopState = (event: PopStateEvent) => {
       const candidate =
@@ -706,26 +841,32 @@ export default function App() {
         candidate.viewMode === 'portal' &&
         (!authRef.current.token || !authRef.current.user)
       ) {
-        const safeState: NavHistoryState = {
-          viewMode: 'storefront',
+        pendingPortalNavRef.current = candidate;
+        const loginState: NavHistoryState = {
+          viewMode: 'auth',
+          authTab: 'login',
           activeSection: 'overview',
           salesOrderRoute: { view: 'list' },
           salesInvoiceRoute: { view: 'list' },
           paymentRoute: { view: 'list' },
-          publicInvoiceNumber: candidate.publicInvoiceNumber,
         };
-        setViewMode('storefront');
+        setViewMode('auth');
+        setAuthTab('login');
         setActiveSection('overview');
         setSalesOrderRoute({ view: 'list' });
         setSalesInvoiceRoute({ view: 'list' });
         setPaymentRoute({ view: 'list' });
         setSalesByLineRoute({ view: 'report' });
-        setPublicInvoiceNumber(candidate.publicInvoiceNumber);
-        window.history.replaceState(safeState, '', buildNavPath(safeState));
+        setPublicInvoiceNumber(undefined);
+        navStateRef.current = loginState;
+        window.history.replaceState(loginState, '', buildNavPath(loginState));
         return;
       }
 
       setViewMode(candidate.viewMode);
+      if (candidate.viewMode === 'auth') {
+        setAuthTab(candidate.authTab ?? 'login');
+      }
       setActiveSection(candidate.activeSection);
       setSalesOrderRoute(candidate.salesOrderRoute ?? { view: 'list' });
       setSalesInvoiceRoute(candidate.salesInvoiceRoute ?? { view: 'list' });
@@ -738,6 +879,7 @@ export default function App() {
           ? candidate.publicInvoiceNumber
           : undefined,
       );
+      navStateRef.current = candidate;
     };
 
     window.addEventListener('popstate', handlePopState);
@@ -756,12 +898,14 @@ export default function App() {
         partnerCodes: Array<{ code: string; name: string }>;
         paymentMethods?: CashBankAccount[];
         homepageMedia?: HomepageMediaSettings;
+        businessSettings?: PublicBusinessSettings;
       }>('/api/public/catalog');
       setBusinessLines(data.businessLines);
       setPublicProducts(data.products);
       setPartnerCodes(data.partnerCodes);
       setPublicPaymentMethods(data.paymentMethods ?? []);
       setHomepageMedia(data.homepageMedia ?? null);
+      setBusinessSettings(data.businessSettings ?? null);
     } catch {
       // ignore initial transient error
     }
@@ -875,19 +1019,93 @@ export default function App() {
     [authToken, currentUser, monthFilter, loadPublicCatalog],
   );
 
+  // Validate stored auth token on initial load / browser refresh
+  useEffect(() => {
+    const storedToken = readStoredAuthToken();
+    if (!storedToken) {
+      setAuthChecking(false);
+      return;
+    }
+
+    let cancelled = false;
+    apiFetch<{ user: PublicUser }>('/api/auth/me', { token: storedToken })
+      .then((res) => {
+        if (cancelled) return;
+        setAuthToken(storedToken);
+        setCurrentUser(res.user);
+        setAuthNotice('');
+        void refreshPortalData(storedToken, res.user);
+        if (navStateRef.current.viewMode === 'auth') {
+          const target = pendingPortalNavRef.current;
+          pendingPortalNavRef.current = null;
+          navigateApp(
+            target ?? {
+              viewMode: 'portal',
+              activeSection: getDefaultSectionForRole(res.user),
+              salesOrderRoute: { view: 'list' },
+            },
+            true,
+          );
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        clearStoredAuthToken();
+        setAuthToken(null);
+        setCurrentUser(null);
+        if (navStateRef.current.viewMode === 'portal') {
+          pendingPortalNavRef.current = navStateRef.current;
+          setAuthNotice('Sesi login Anda telah berakhir. Silakan masuk kembali.');
+          navigateApp(
+            {
+              viewMode: 'auth',
+              authTab: 'login',
+              activeSection: 'overview',
+              salesOrderRoute: { view: 'list' },
+              salesInvoiceRoute: { view: 'list' },
+              paymentRoute: { view: 'list' },
+            },
+            true,
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setAuthChecking(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   function handleAuthenticated(token: string, user: PublicUser) {
+    saveStoredAuthToken(token);
     setAuthToken(token);
     setCurrentUser(user);
-    const defaultSection = getDefaultSectionForRole(user);
-    navigateApp({
-      viewMode: 'portal',
-      activeSection: defaultSection,
-      salesOrderRoute: { view: 'list' },
-    });
+    setAuthNotice('');
+    const target = pendingPortalNavRef.current;
+    pendingPortalNavRef.current = null;
+    if (target && target.viewMode === 'portal') {
+      navigateApp(target, true);
+    } else {
+      const defaultSection = getDefaultSectionForRole(user);
+      navigateApp(
+        {
+          viewMode: 'portal',
+          activeSection: defaultSection,
+          salesOrderRoute: { view: 'list' },
+        },
+        true,
+      );
+    }
     void refreshPortalData(token, user);
   }
 
   function handleLogout() {
+    clearStoredAuthToken();
+    pendingPortalNavRef.current = null;
+    setAuthNotice('');
     setAuthToken(null);
     setCurrentUser(null);
     setSalesOrders([]);
@@ -1030,56 +1248,89 @@ export default function App() {
     salesByLineRoute,
   ]);
 
+  if (authChecking && viewMode === 'portal') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F5F7FA] text-[#1D2129] dark:bg-[#0B1220] dark:text-slate-100">
+        <div className="flex flex-col items-center gap-2 text-center">
+          <LottieSpinner sizeClass="h-20 w-20" fallbackIconClass="h-7 w-7" />
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Memulihkan sesi portal...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (viewMode === 'auth' || (viewMode === 'portal' && (!currentUser || !authToken))) {
+    return (
+      <AuthPage
+        initialTab={authTab}
+        isDark={isDark}
+        notice={authNotice || undefined}
+        businessSettings={businessSettings}
+        onToggleTheme={() => setIsDark((prev) => !prev)}
+        onBackHome={() =>
+          navigateApp(
+            {
+              viewMode: 'storefront',
+              activeSection: 'overview',
+              salesOrderRoute: { view: 'list' },
+              salesInvoiceRoute: { view: 'list' },
+              paymentRoute: { view: 'list' },
+            },
+            false,
+          )
+        }
+        onTabChange={(nextTab) => openAuthPage(nextTab, true)}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
   if (viewMode === 'pay') {
     return (
-      <>
-        <PublicPayPage
-          initialInvoiceNumber={publicInvoiceNumber}
-          paymentMethods={publicPaymentMethods.filter((m) => m.isActive && m.showInCatalog)}
-          currentUser={currentUser}
-          authToken={authToken}
-          isDark={isDark}
-          onToggleTheme={() => setIsDark((prev) => !prev)}
-          onBackHome={() =>
-            navigateApp(
-              {
-                viewMode: 'storefront',
-                activeSection: 'overview',
-                salesOrderRoute: { view: 'list' },
-                salesInvoiceRoute: { view: 'list' },
-                paymentRoute: { view: 'list' },
-              },
-              false,
-            )
+      <PublicPayPage
+        initialInvoiceNumber={publicInvoiceNumber}
+        paymentMethods={publicPaymentMethods.filter((m) => m.isActive && m.showInCatalog)}
+        businessSettings={businessSettings}
+        currentUser={currentUser}
+        authToken={authToken}
+        isDark={isDark}
+        onToggleTheme={() => setIsDark((prev) => !prev)}
+        onBackHome={() =>
+          navigateApp(
+            {
+              viewMode: 'storefront',
+              activeSection: 'overview',
+              salesOrderRoute: { view: 'list' },
+              salesInvoiceRoute: { view: 'list' },
+              paymentRoute: { view: 'list' },
+            },
+            false,
+          )
+        }
+        onOpenLogin={() => openAuthPage('login')}
+        onEnterPortal={() => {
+          if (currentUser) {
+            navigateToSection(getDefaultSectionForRole(currentUser));
+          } else {
+            openAuthPage('login');
           }
-          onOpenLogin={() => setAuthModalOpen(true)}
-          onEnterPortal={() => {
-            if (currentUser) {
-              navigateToSection(getDefaultSectionForRole(currentUser));
-            } else {
-              setAuthModalOpen(true);
-            }
-          }}
-          onInvoiceChange={(invNo) =>
-            navigateApp(
-              {
-                viewMode: 'pay',
-                activeSection: 'overview',
-                salesOrderRoute: { view: 'list' },
-                salesInvoiceRoute: { view: 'list' },
-                paymentRoute: { view: 'list' },
-                publicInvoiceNumber: invNo,
-              },
-              true,
-            )
-          }
-        />
-        <AuthModal
-          isOpen={authModalOpen}
-          onClose={() => setAuthModalOpen(false)}
-          onAuthenticated={handleAuthenticated}
-        />
-      </>
+        }}
+        onInvoiceChange={(invNo) =>
+          navigateApp(
+            {
+              viewMode: 'pay',
+              activeSection: 'overview',
+              salesOrderRoute: { view: 'list' },
+              salesInvoiceRoute: { view: 'list' },
+              paymentRoute: { view: 'list' },
+              publicInvoiceNumber: invNo,
+            },
+            true,
+          )
+        }
+      />
     );
   }
 
@@ -1092,16 +1343,17 @@ export default function App() {
           partnerCodes={partnerCodes}
           paymentMethods={publicPaymentMethods}
           homepageMedia={homepageMedia}
+          businessSettings={businessSettings}
           currentUser={currentUser}
           authToken={authToken}
           isDark={isDark}
           onToggleTheme={() => setIsDark((prev) => !prev)}
-          onOpenLogin={() => setAuthModalOpen(true)}
+          onOpenLogin={() => openAuthPage('login')}
           onEnterPortal={() => {
             if (currentUser) {
               navigateToSection(getDefaultSectionForRole(currentUser));
             } else {
-              setAuthModalOpen(true);
+              openAuthPage('login');
             }
           }}
           onOpenSetting={() => setSettingsOpen(true)}
@@ -1134,11 +1386,6 @@ export default function App() {
             )
           }
         />
-        <AuthModal
-          isOpen={authModalOpen}
-          onClose={() => setAuthModalOpen(false)}
-          onAuthenticated={handleAuthenticated}
-        />
         {currentUser && authToken && (
           <AccountSettingsModal
             isOpen={settingsOpen}
@@ -1159,6 +1406,7 @@ export default function App() {
         user={currentUser}
         activeSection={activeSection}
         breadcrumbSubLabel={activeBreadcrumbSubLabel}
+        businessSettings={businessSettings}
         onSelectSection={(sec) => navigateToSection(sec)}
         onBackToStorefront={() =>
           navigateApp({
@@ -1502,6 +1750,27 @@ export default function App() {
           onRefresh={() => refreshPortalData()}
         />
       )}
+
+      {activeSection === 'business_settings' &&
+        (currentUser.role === 'super_admin' || currentUser.role === 'admin') && (
+          <BusinessSettingsSection
+            authToken={authToken}
+            currentUser={currentUser}
+            mediaAssets={mediaAssets}
+            onUpdated={(next) => {
+              const {
+                waNotifyOnInvoice: _w1,
+                waNotifyOnPaymentApproved: _w2,
+                waNotifyOnWpPublish: _w3,
+                waInvoiceTemplate: _w4,
+                waPaymentApprovedTemplate: _w5,
+                ...publicNext
+              } = next;
+              setBusinessSettings(publicNext);
+            }}
+            onRefresh={() => refreshPortalData()}
+          />
+        )}
 
       {activeSection === 'homepage_media' && currentUser.role === 'super_admin' && (
         <HomepageMediaSettingsSection

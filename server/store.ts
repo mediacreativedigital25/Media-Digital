@@ -6,6 +6,7 @@ import type {
   BusinessLine,
   BusinessLineFinanceSummary,
   BusinessLineKey,
+  BusinessSettings,
   CashBankAccount,
   CashBankAccountType,
   CommissionRecord,
@@ -27,6 +28,7 @@ import type {
   Product,
   ProductBillingScheme,
   ProductCategory,
+  PublicBusinessSettings,
   PublicUser,
   SalesInvoice,
   SalesInvoiceRestockItem,
@@ -65,6 +67,69 @@ export const DEFAULT_HOMEPAGE_MEDIA: HomepageMediaSettings = {
   queinviteImageUrl: '/src/assets/images/product_queinvite_mockup_1798303126318.jpg',
   guestlyImageUrl: '/src/assets/images/product_guestly_checkin_1798303125189.jpg',
   webappImageUrl: '/src/assets/images/product_webapp_system_1798303126154.jpg',
+};
+
+export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
+  businessName: 'Media Creative Digital',
+  tagline: 'Satu ekosistem digital untuk berbagai kebutuhan bisnis Anda',
+  logoUrl: '',
+  address: 'Indonesia',
+  whatsapp: '085158636606',
+  email: 'mediacreativedigital25@gmail.com',
+  website: '',
+  operatingHours: 'Senin - Sabtu, 09:00 - 17:00 WIB',
+  taxId: '',
+  invoiceFooterNote:
+    'Terima kasih telah mempercayakan kebutuhan digital Anda kepada kami.',
+  paymentNote:
+    'Mohon sertakan nomor invoice pada berita transfer dan unggah bukti pembayaran melalui tautan Cek Tagihan & Bayar.',
+  waNotifyOnInvoice: true,
+  waNotifyOnPaymentApproved: true,
+  waNotifyOnWpPublish: true,
+  waInvoiceTemplate: [
+    '*RINCIAN INVOICE*',
+    '',
+    'Halo, *{customerName}*,',
+    'Terima kasih telah menggunakan layanan *{businessName}*. Berikut adalah rincian invoice Anda:',
+    '',
+    'Nomor Invoice : *#{invoiceNumber}*',
+    'Tanggal : {invoiceDate}',
+    'Jatuh Tempo : {dueDate}',
+    'Layanan : *{productName}*',
+    'Total : *{totalAmount}*',
+    '',
+    'Silakan melakukan pembayaran melalui metode berikut:',
+    '{paymentMethods}',
+    '',
+    '🔗 *Cek Tagihan & Bayar:*',
+    '{payUrl}',
+    '',
+    'Jika Anda sudah melakukan pembayaran, mohon abaikan pesan ini.',
+    '',
+    'Info & Layanan:',
+    '{businessWhatsapp}',
+  ].join('\n'),
+  waPaymentApprovedTemplate: [
+    '*PEMBAYARAN BERHASIL*',
+    '',
+    'Halo *{customerName}*,',
+    'Pembayaran Anda di *{businessName}* telah berhasil diproses.',
+    '',
+    'Detail Pembayaran:',
+    'Nomor Invoice : *#{invoiceNumber}*',
+    'Tanggal : {paymentDate}',
+    'Layanan : *{productName}*',
+    'Total : *{amountPaid}*',
+    'Status tagihan: {paymentStatus}',
+    '',
+    '🔗 *Cek Status Tagihan:*',
+    '{payUrl}',
+    '',
+    'Terima kasih telah menggunakan layanan kami.',
+    '',
+    'Info & Layanan:',
+    '{businessWhatsapp}',
+  ].join('\n'),
 };
 
 function slugifyCategoryName(name: string): string {
@@ -2363,12 +2428,124 @@ class StoreRepository {
     return next;
   }
 
+  public async getBusinessSettings(): Promise<BusinessSettings> {
+    await this.init();
+    const saved = this.state.businessSettings;
+    return {
+      businessName: saved?.businessName?.trim() || DEFAULT_BUSINESS_SETTINGS.businessName,
+      tagline: saved?.tagline?.trim() ?? DEFAULT_BUSINESS_SETTINGS.tagline,
+      logoUrl: saved?.logoUrl?.trim() || '',
+      address: saved?.address?.trim() ?? DEFAULT_BUSINESS_SETTINGS.address,
+      whatsapp: saved?.whatsapp?.trim() || DEFAULT_BUSINESS_SETTINGS.whatsapp,
+      email: saved?.email?.trim() ?? DEFAULT_BUSINESS_SETTINGS.email,
+      website: saved?.website?.trim() || '',
+      operatingHours: saved?.operatingHours?.trim() ?? DEFAULT_BUSINESS_SETTINGS.operatingHours,
+      taxId: saved?.taxId?.trim() || '',
+      invoiceFooterNote:
+        saved?.invoiceFooterNote?.trim() ?? DEFAULT_BUSINESS_SETTINGS.invoiceFooterNote,
+      paymentNote: saved?.paymentNote?.trim() ?? DEFAULT_BUSINESS_SETTINGS.paymentNote,
+      waNotifyOnInvoice:
+        typeof saved?.waNotifyOnInvoice === 'boolean'
+          ? saved.waNotifyOnInvoice
+          : DEFAULT_BUSINESS_SETTINGS.waNotifyOnInvoice,
+      waNotifyOnPaymentApproved:
+        typeof saved?.waNotifyOnPaymentApproved === 'boolean'
+          ? saved.waNotifyOnPaymentApproved
+          : DEFAULT_BUSINESS_SETTINGS.waNotifyOnPaymentApproved,
+      waNotifyOnWpPublish:
+        typeof saved?.waNotifyOnWpPublish === 'boolean'
+          ? saved.waNotifyOnWpPublish
+          : DEFAULT_BUSINESS_SETTINGS.waNotifyOnWpPublish,
+      waInvoiceTemplate:
+        saved?.waInvoiceTemplate?.trim() || DEFAULT_BUSINESS_SETTINGS.waInvoiceTemplate,
+      waPaymentApprovedTemplate:
+        saved?.waPaymentApprovedTemplate?.trim() ||
+        DEFAULT_BUSINESS_SETTINGS.waPaymentApprovedTemplate,
+      updatedAt: saved?.updatedAt,
+      updatedBy: saved?.updatedBy,
+    };
+  }
+
+  public async getPublicBusinessSettings(): Promise<PublicBusinessSettings> {
+    const s = await this.getBusinessSettings();
+    return {
+      businessName: s.businessName,
+      tagline: s.tagline,
+      logoUrl: s.logoUrl,
+      address: s.address,
+      whatsapp: s.whatsapp,
+      email: s.email,
+      website: s.website,
+      operatingHours: s.operatingHours,
+      taxId: s.taxId,
+      invoiceFooterNote: s.invoiceFooterNote,
+      paymentNote: s.paymentNote,
+      updatedAt: s.updatedAt,
+      updatedBy: s.updatedBy,
+    };
+  }
+
+  public async updateBusinessSettings(
+    input: Partial<BusinessSettings>,
+    actorName: string,
+  ): Promise<BusinessSettings> {
+    await this.init();
+    const current = await this.getBusinessSettings();
+    const next: BusinessSettings = {
+      businessName:
+        input.businessName !== undefined
+          ? input.businessName.trim() || DEFAULT_BUSINESS_SETTINGS.businessName
+          : current.businessName,
+      tagline: input.tagline !== undefined ? input.tagline.trim() : current.tagline,
+      logoUrl: input.logoUrl !== undefined ? input.logoUrl.trim() : current.logoUrl,
+      address: input.address !== undefined ? input.address.trim() : current.address,
+      whatsapp: input.whatsapp !== undefined ? input.whatsapp.trim() : current.whatsapp,
+      email: input.email !== undefined ? input.email.trim() : current.email,
+      website: input.website !== undefined ? input.website.trim() : current.website,
+      operatingHours:
+        input.operatingHours !== undefined ? input.operatingHours.trim() : current.operatingHours,
+      taxId: input.taxId !== undefined ? input.taxId.trim() : current.taxId,
+      invoiceFooterNote:
+        input.invoiceFooterNote !== undefined
+          ? input.invoiceFooterNote.trim()
+          : current.invoiceFooterNote,
+      paymentNote: input.paymentNote !== undefined ? input.paymentNote.trim() : current.paymentNote,
+      waNotifyOnInvoice:
+        typeof input.waNotifyOnInvoice === 'boolean'
+          ? input.waNotifyOnInvoice
+          : current.waNotifyOnInvoice,
+      waNotifyOnPaymentApproved:
+        typeof input.waNotifyOnPaymentApproved === 'boolean'
+          ? input.waNotifyOnPaymentApproved
+          : current.waNotifyOnPaymentApproved,
+      waNotifyOnWpPublish:
+        typeof input.waNotifyOnWpPublish === 'boolean'
+          ? input.waNotifyOnWpPublish
+          : current.waNotifyOnWpPublish,
+      waInvoiceTemplate:
+        input.waInvoiceTemplate !== undefined
+          ? input.waInvoiceTemplate.trim() || DEFAULT_BUSINESS_SETTINGS.waInvoiceTemplate
+          : current.waInvoiceTemplate,
+      waPaymentApprovedTemplate:
+        input.waPaymentApprovedTemplate !== undefined
+          ? input.waPaymentApprovedTemplate.trim() ||
+            DEFAULT_BUSINESS_SETTINGS.waPaymentApprovedTemplate
+          : current.waPaymentApprovedTemplate,
+      updatedAt: new Date().toISOString(),
+      updatedBy: actorName,
+    };
+    this.state.businessSettings = next;
+    await this.persist();
+    return next;
+  }
+
   public async getCatalog(): Promise<{
     businessLines: BusinessLine[];
     products: Product[];
     partnerCodes: Array<{ code: string; name: string }>;
     paymentMethods: CashBankAccount[];
     homepageMedia: HomepageMediaSettings;
+    businessSettings: PublicBusinessSettings;
   }> {
     await this.init();
     return {
@@ -2381,6 +2558,7 @@ class StoreRepository {
         (acc) => acc.isActive && acc.showInCatalog,
       ),
       homepageMedia: await this.getHomepageMedia(),
+      businessSettings: await this.getPublicBusinessSettings(),
     };
   }
 

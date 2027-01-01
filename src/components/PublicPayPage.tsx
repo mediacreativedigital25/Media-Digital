@@ -6,6 +6,7 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  Loader2,
   Moon,
   Search,
   Sun,
@@ -25,6 +26,7 @@ import type {
   OrderRecord,
   PaymentSchemeType,
   PaymentStatus,
+  PublicBusinessSettings,
   PublicUser,
 } from '../types/domain.ts';
 import { BankLogoBadge } from './BankLogoBadge.tsx';
@@ -63,6 +65,7 @@ interface PublicPaymentHistoryItem {
 interface PublicPayPageProps {
   initialInvoiceNumber?: string;
   paymentMethods: CashBankAccount[];
+  businessSettings?: PublicBusinessSettings | null;
   currentUser: PublicUser | null;
   authToken: string | null;
   isDark: boolean;
@@ -92,6 +95,7 @@ const PAY_HISTORY_META: Record<InvoicePaymentStatus, { label: string; colorClass
 export function PublicPayPage({
   initialInvoiceNumber,
   paymentMethods,
+  businessSettings,
   currentUser,
   authToken,
   isDark,
@@ -101,6 +105,11 @@ export function PublicPayPage({
   onEnterPortal,
   onInvoiceChange,
 }: PublicPayPageProps) {
+  const brandName = businessSettings?.businessName || 'Media Creative Digital';
+  const brandLogoUrl =
+    businessSettings?.logoUrl && isSafeMediaUrl(businessSettings.logoUrl)
+      ? businessSettings.logoUrl
+      : '';
   const [invoiceInput, setInvoiceInput] = useState(initialInvoiceNumber ?? '');
   const [phoneInput, setPhoneInput] = useState('');
   const [loadingLookup, setLoadingLookup] = useState(false);
@@ -292,12 +301,22 @@ export function PublicPayPage({
               <ArrowLeft className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Beranda</span>
             </button>
-            <div>
-              <div className="font-display text-sm font-bold leading-tight">
-                Media Creative Digital
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                Cek Tagihan &amp; Konfirmasi Pembayaran
+            <div className="flex items-center gap-2.5">
+              {brandLogoUrl && (
+                <img
+                  src={brandLogoUrl}
+                  alt={brandName}
+                  referrerPolicy="no-referrer"
+                  className="h-8 w-8 shrink-0 rounded-lg border border-[#E6E8EC] bg-white object-contain p-0.5 dark:border-slate-700"
+                />
+              )}
+              <div>
+                <div className="font-display text-sm font-bold leading-tight">
+                  {brandName}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Cek Tagihan &amp; Konfirmasi Pembayaran
+                </div>
               </div>
             </div>
           </div>
@@ -356,7 +375,7 @@ export function PublicPayPage({
                 value={invoiceInput}
                 onChange={(e) => setInvoiceInput(e.target.value)}
                 placeholder="Contoh: IN2026120001"
-                className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
               />
             </div>
             <div className="sm:col-span-5">
@@ -369,16 +388,20 @@ export function PublicPayPage({
                 value={phoneInput}
                 onChange={(e) => setPhoneInput(e.target.value)}
                 placeholder="Contoh: 0812xxxxxxxx"
-                className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+                className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
               />
             </div>
             <div className="flex items-end sm:col-span-2">
               <button
                 type="submit"
                 disabled={loadingLookup}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#1677FF] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0958D9] disabled:opacity-60"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#1677FF] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0958D9] disabled:opacity-60"
               >
-                <Search className="h-4 w-4" />
+                {loadingLookup ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Search className="h-3.5 w-3.5" />
+                )}
                 <span>{loadingLookup ? 'Mencari...' : 'Cek'}</span>
               </button>
             </div>
@@ -632,6 +655,11 @@ export function PublicPayPage({
                       </div>
                     ))}
                   </div>
+                  {businessSettings?.paymentNote && (
+                    <p className="mt-3 rounded-lg border border-[#E6E8EC] bg-[#FAFAFB] px-3 py-2 text-[11px] leading-relaxed text-slate-600 dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-300">
+                      {businessSettings.paymentNote}
+                    </p>
+                  )}
                 </section>
               )}
 
@@ -664,7 +692,7 @@ export function PublicPayPage({
                       <select
                         value={selectedMethod}
                         onChange={(e) => setSelectedMethod(e.target.value)}
-                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
                       >
                         {paymentMethods.map((m) => (
                           <option key={m.id} value={m.name}>
@@ -691,7 +719,7 @@ export function PublicPayPage({
                               setAmountInput(String(remainingAmount));
                             }
                           }}
-                          className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                          className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
                         >
                           <option value="lunas">Pelunasan (Lunas)</option>
                           <option value="dp">DP (Uang Muka)</option>
@@ -707,7 +735,7 @@ export function PublicPayPage({
                           required
                           value={paymentDate}
                           onChange={(e) => setPaymentDate(e.target.value)}
-                          className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                          className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
                         />
                       </div>
                     </div>
@@ -724,7 +752,7 @@ export function PublicPayPage({
                         value={amountInput}
                         onChange={(e) => setAmountInput(e.target.value)}
                         placeholder={String(remainingAmount)}
-                        className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-sm font-semibold dark:border-slate-700 dark:bg-slate-800"
+                        className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-1.5 text-xs font-semibold dark:border-slate-700 dark:bg-slate-800"
                       />
                       <div className="mt-1 text-[11px] text-slate-500">
                         Maks. sisa tagihan: <span className="font-mono-tabular font-medium">{formatRupiah(remainingAmount)}</span>
@@ -758,7 +786,7 @@ export function PublicPayPage({
                         value={notes}
                         onChange={(e) => setNotes(e.target.value)}
                         placeholder="Contoh: Transfer dari rekening a.n. Budi"
-                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
                       />
                     </div>
 
@@ -771,9 +799,13 @@ export function PublicPayPage({
                     <button
                       type="submit"
                       disabled={submitting}
-                      className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#1677FF] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0958D9] disabled:opacity-60"
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#1677FF] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0958D9] disabled:opacity-60"
                     >
-                      <Upload className="h-4 w-4" />
+                      {submitting ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="h-3.5 w-3.5" />
+                      )}
                       <span>{submitting ? 'Mengirim Bukti...' : 'Kirim Bukti Bayar'}</span>
                     </button>
                     <p className="text-[11px] text-slate-500">

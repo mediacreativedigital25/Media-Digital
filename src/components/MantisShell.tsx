@@ -4,6 +4,7 @@ import {
   Banknote,
   BarChart3,
   Briefcase,
+  Building2,
   ChevronDown,
   ClipboardList,
   Coins,
@@ -26,7 +27,7 @@ import {
   Receipt,
   ReceiptText,
   Server,
-  Store,
+  Settings,
   Sun,
   Tag,
   Tags,
@@ -34,7 +35,8 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import type { PublicUser, UserRole } from '../types/domain.ts';
+import { isSafeMediaUrl } from '../lib/api.ts';
+import type { PublicBusinessSettings, PublicUser, UserRole } from '../types/domain.ts';
 import { NavbarAvatarMenu } from './NavbarAvatarMenu.tsx';
 
 export type PortalSection =
@@ -63,6 +65,7 @@ export type PortalSection =
   | 'media'
   | 'notifications'
   | 'business_lines'
+  | 'business_settings'
   | 'homepage_media'
   | 'users'
   | 'infrastructure';
@@ -217,24 +220,30 @@ const LAPORAN_SUBITEMS: NavItem[] = [
   },
 ];
 
-const OTHER_NAV_ITEMS: NavItem[] = [
+const PENGATURAN_SUBITEMS: NavItem[] = [
   {
-    id: 'media',
-    label: 'Pustaka Media (R2)',
+    id: 'business_settings',
+    label: 'Settingan Bisnis',
     roles: ['super_admin', 'admin'],
-    icon: FolderOpen,
-  },
-  {
-    id: 'notifications',
-    label: 'WhatsApp Fonnte',
-    roles: ['super_admin', 'admin'],
-    icon: MessageSquare,
+    icon: Building2,
   },
   {
     id: 'homepage_media',
     label: 'Foto Beranda',
     roles: ['super_admin'],
     icon: ImageIcon,
+  },
+  {
+    id: 'notifications',
+    label: 'Pesan WhatsApp (Fonnte)',
+    roles: ['super_admin', 'admin'],
+    icon: MessageSquare,
+  },
+  {
+    id: 'media',
+    label: 'Pustaka Media (R2)',
+    roles: ['super_admin', 'admin'],
+    icon: FolderOpen,
   },
   {
     id: 'users',
@@ -276,10 +285,20 @@ const LAPORAN_IDS = new Set<PortalSection>([
   'financial_report',
 ]);
 
+const PENGATURAN_IDS = new Set<PortalSection>([
+  'business_settings',
+  'homepage_media',
+  'notifications',
+  'media',
+  'users',
+  'infrastructure',
+]);
+
 interface MantisShellProps {
   user: PublicUser;
   activeSection: PortalSection;
   breadcrumbSubLabel?: string;
+  businessSettings?: PublicBusinessSettings | null;
   onSelectSection: (section: PortalSection) => void;
   onBackToStorefront: () => void;
   onOpenSetting: () => void;
@@ -289,7 +308,7 @@ interface MantisShellProps {
   children: ReactNode;
 }
 
-type SidebarGroupKey = 'sales' | 'payment' | 'product' | 'finance' | 'report';
+type SidebarGroupKey = 'sales' | 'payment' | 'product' | 'finance' | 'report' | 'settings';
 
 function getGroupForSection(section: PortalSection): SidebarGroupKey | null {
   if (PENJUALAN_IDS.has(section)) return 'sales';
@@ -297,6 +316,7 @@ function getGroupForSection(section: PortalSection): SidebarGroupKey | null {
   if (PRODUK_IDS.has(section)) return 'product';
   if (KEUANGAN_IDS.has(section)) return 'finance';
   if (LAPORAN_IDS.has(section)) return 'report';
+  if (PENGATURAN_IDS.has(section)) return 'settings';
   return null;
 }
 
@@ -304,8 +324,9 @@ export function MantisShell({
   user,
   activeSection,
   breadcrumbSubLabel,
+  businessSettings,
   onSelectSection,
-  onBackToStorefront,
+  onBackToStorefront: _onBackToStorefront,
   onOpenSetting,
   onLogout,
   isDark,
@@ -321,7 +342,7 @@ export function MantisShell({
   const visibleProductItems = PRODUK_SUBITEMS.filter((item) => item.roles.includes(user.role));
   const visibleFinanceItems = KEUANGAN_SUBITEMS.filter((item) => item.roles.includes(user.role));
   const visibleReportItems = LAPORAN_SUBITEMS.filter((item) => item.roles.includes(user.role));
-  const visibleOtherItems = OTHER_NAV_ITEMS.filter((item) => item.roles.includes(user.role));
+  const visibleSettingsItems = PENGATURAN_SUBITEMS.filter((item) => item.roles.includes(user.role));
   const allVisibleItems: NavItem[] = [
     {
       id: 'overview',
@@ -334,7 +355,7 @@ export function MantisShell({
     ...visibleProductItems,
     ...visibleFinanceItems,
     ...visibleReportItems,
-    ...visibleOtherItems,
+    ...visibleSettingsItems,
   ];
   const currentItem = allVisibleItems.find((i) => i.id === activeSection) || allVisibleItems[0];
   const isSalesChildActive = PENJUALAN_IDS.has(activeSection);
@@ -342,12 +363,14 @@ export function MantisShell({
   const isProductChildActive = PRODUK_IDS.has(activeSection);
   const isFinanceChildActive = KEUANGAN_IDS.has(activeSection);
   const isReportChildActive = LAPORAN_IDS.has(activeSection);
+  const isSettingsChildActive = PENGATURAN_IDS.has(activeSection);
 
   const salesGroupOpen = openGroup === 'sales';
   const paymentGroupOpen = openGroup === 'payment';
   const productGroupOpen = openGroup === 'product';
   const financeGroupOpen = openGroup === 'finance';
   const reportGroupOpen = openGroup === 'report';
+  const settingsGroupOpen = openGroup === 'settings';
 
   useEffect(() => {
     setOpenGroup(getGroupForSection(activeSection));
@@ -379,10 +402,18 @@ export function MantisShell({
           mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
-        <div className="flex h-16 items-center justify-between border-b border-[#E6E8EC] px-4 dark:border-slate-800">
+        <div className="flex h-16 items-center gap-2.5 border-b border-[#E6E8EC] px-4 dark:border-slate-800">
+          {businessSettings?.logoUrl && isSafeMediaUrl(businessSettings.logoUrl) && (
+            <img
+              src={businessSettings.logoUrl}
+              alt={businessSettings.businessName || 'Logo'}
+              referrerPolicy="no-referrer"
+              className="h-8 w-8 shrink-0 rounded-lg object-contain bg-white p-0.5 border border-[#E6E8EC] dark:border-slate-700"
+            />
+          )}
           <div className="min-w-0">
             <div className="truncate font-display text-sm font-bold text-[#1D2129] dark:text-white">
-              Media Creative Digital
+              {businessSettings?.businessName || 'Media Creative Digital'}
             </div>
             <div className="truncate text-[11px] text-slate-400">
               Portal Operasional Terpadu
@@ -717,38 +748,69 @@ export function MantisShell({
               </div>
             )}
 
-            {visibleOtherItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = item.id === activeSection;
-              return (
+            {/* Grup Menu Pengaturan (Dropdown) */}
+            {visibleSettingsItems.length > 0 && (
+              <div className="pt-0.5">
                 <button
-                  key={item.id}
                   type="button"
-                  onClick={() => handleNavClick(item.id)}
-                  className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors whitespace-nowrap ${
-                    isActive
-                      ? 'bg-[#E6F4FF] text-[#1677FF] dark:bg-blue-950/50 dark:text-blue-400'
+                  aria-expanded={settingsGroupOpen}
+                  onClick={() => toggleGroup('settings')}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors duration-300 whitespace-nowrap ${
+                    isSettingsChildActive
+                      ? 'bg-[#F0F7FF] text-[#1677FF] dark:bg-blue-950/30 dark:text-blue-400'
                       : 'text-slate-600 hover:bg-[#F5F6F8] hover:text-[#1D2129] dark:text-slate-300 dark:hover:bg-slate-800'
                   }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Settings className="h-4 w-4 shrink-0" />
+                    <span className="truncate">Pengaturan</span>
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 shrink-0 transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      settingsGroupOpen ? 'rotate-180' : 'rotate-0'
+                    }`}
+                  />
                 </button>
-              );
-            })}
+
+                <div
+                  className={`grid transition-[grid-template-rows,opacity] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    settingsGroupOpen
+                      ? 'grid-rows-[1fr] opacity-100'
+                      : 'grid-rows-[0fr] opacity-0'
+                  }`}
+                >
+                  <div className="overflow-hidden">
+                    <div
+                      className={`mt-1 ml-3 space-y-1 border-l border-[#E6E8EC] pl-2.5 transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] dark:border-slate-800 ${
+                        settingsGroupOpen ? 'translate-y-0' : '-translate-y-2'
+                      }`}
+                    >
+                      {visibleSettingsItems.map((item) => {
+                        const Icon = item.icon;
+                        const isActive = item.id === activeSection;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => handleNavClick(item.id)}
+                            className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors whitespace-nowrap ${
+                              isActive
+                                ? 'bg-[#E6F4FF] text-[#1677FF] dark:bg-blue-950/50 dark:text-blue-400'
+                                : 'text-slate-600 hover:bg-[#F5F6F8] hover:text-[#1D2129] dark:text-slate-300 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <Icon className="h-3.5 w-3.5 shrink-0" />
+                            <span className="truncate">{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </nav>
-
-        <div className="border-t border-[#E6E8EC] p-3 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={onBackToStorefront}
-            className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium text-slate-600 hover:bg-[#F5F6F8] hover:text-[#1677FF] dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            <Store className="h-4 w-4 shrink-0" />
-            <span>Etalase Katalog Publik</span>
-          </button>
-        </div>
       </aside>
 
       {/* Main Content Frame */}
@@ -863,6 +925,18 @@ export function MantisShell({
                       className="transition-colors hover:text-[#1677FF]"
                     >
                       Laporan
+                    </button>
+                    <span aria-hidden="true">/</span>
+                  </>
+                )}
+                {isSettingsChildActive && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleNavClick('business_settings')}
+                      className="transition-colors hover:text-[#1677FF]"
+                    >
+                      Pengaturan
                     </button>
                     <span aria-hidden="true">/</span>
                   </>

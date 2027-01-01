@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   BusinessLine,
+  BusinessSettings,
   CashBankAccount,
   CashBankAccountType,
   CommissionRecord,
@@ -70,6 +71,7 @@ export interface StoreState {
   expenseCategoryCounter?: number;
   expenseActivityCounter?: number;
   homepageMedia?: HomepageMediaSettings;
+  businessSettings?: BusinessSettings;
 }
 
 export const SCHEMA_SQL_PATH = path.resolve(process.cwd(), 'supabase', 'schema.sql');
@@ -986,6 +988,13 @@ function buildTableSpecs(state: StoreState): TableSpec[] {
       updated_at: state.homepageMedia.updatedAt || new Date().toISOString(),
     });
   }
+  if (state.businessSettings) {
+    settingsRows.push({
+      key: 'business_settings',
+      value: state.businessSettings,
+      updated_at: state.businessSettings.updatedAt || new Date().toISOString(),
+    });
+  }
 
   return [
     {
@@ -1213,6 +1222,9 @@ export async function loadStateFromSupabaseTables(
     const homepageMedia = settingsMap.get('homepage_media') as
       | HomepageMediaSettings
       | undefined;
+    const businessSettings = settingsMap.get('business_settings') as
+      | BusinessSettings
+      | undefined;
     const rawExpenseCategories = settingsMap.get('expense_categories');
     const rawExpenseActivities = settingsMap.get('expense_activities');
     const expenseCategories = Array.isArray(rawExpenseCategories)
@@ -1261,6 +1273,7 @@ export async function loadStateFromSupabaseTables(
       expenseCategoryCounter: toOptNum(counters.expenseCategoryCounter),
       expenseActivityCounter: toOptNum(counters.expenseActivityCounter),
       homepageMedia,
+      businessSettings,
     };
 
     return { hasData: true, state: loadedState, missingSchema: false };

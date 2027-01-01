@@ -189,6 +189,12 @@ function formatPaymentMethodsText(
     .join('\n');
 }
 
+function renderWaTemplate(template: string, vars: Record<string, string>): string {
+  return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_match, key: string) =>
+    Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : '',
+  );
+}
+
 function buildInvoiceWaMessage(params: {
   customerName: string;
   invoiceNumber: string;
@@ -198,8 +204,25 @@ function buildInvoiceWaMessage(params: {
   totalAmount: number;
   paymentMethodsText: string;
   req?: Request;
+  customTemplate?: string;
+  businessName?: string;
+  businessWhatsapp?: string;
 }): string {
   const payUrl = buildPublicPayUrl(params.invoiceNumber, params.req);
+  if (params.customTemplate?.trim()) {
+    return renderWaTemplate(params.customTemplate, {
+      customerName: params.customerName,
+      businessName: params.businessName || 'Media Creative Digital',
+      invoiceNumber: params.invoiceNumber,
+      invoiceDate: formatIndoDate(params.invoiceDate),
+      dueDate: params.dueDate ? formatIndoDate(params.dueDate) : '-',
+      productName: params.productName,
+      totalAmount: formatRupiahServer(params.totalAmount),
+      paymentMethods: params.paymentMethodsText,
+      payUrl,
+      businessWhatsapp: params.businessWhatsapp || CS_INFO_PHONE,
+    });
+  }
   return [
     `*RINCIAN INVOICE*`,
     ``,
@@ -251,12 +274,29 @@ function buildPaymentSuccessWaMessage(params: {
   amountPaid: number;
   remainingAmount?: number;
   req?: Request;
+  customTemplate?: string;
+  businessName?: string;
+  businessWhatsapp?: string;
 }): string {
   const payUrl = buildPublicPayUrl(params.invoiceNumber, params.req);
   const isPaidOff = (params.remainingAmount ?? 0) <= 0;
   const statusTagihan = isPaidOff
     ? `LUNAS ✅`
     : `Sebagian (Sisa tagihan: *${formatRupiahServer(params.remainingAmount ?? 0)}*)`;
+  if (params.customTemplate?.trim()) {
+    return renderWaTemplate(params.customTemplate, {
+      customerName: params.customerName,
+      businessName: params.businessName || 'Media Creative Digital',
+      invoiceNumber: params.invoiceNumber,
+      paymentDate: formatIndoDate(params.paymentDate),
+      productName: params.productName,
+      amountPaid: formatRupiahServer(params.amountPaid),
+      remainingAmount: formatRupiahServer(params.remainingAmount ?? 0),
+      paymentStatus: statusTagihan,
+      payUrl,
+      businessWhatsapp: params.businessWhatsapp || CS_INFO_PHONE,
+    });
+  }
   return [
     `*PEMBAYARAN BERHASIL*`,
     ``,
@@ -1107,7 +1147,8 @@ async function startServer(): Promise<void> {
           actorUser: req.authUser!,
         });
 
-        if (body.sendWhatsapp !== false) {
+        const bizSettingsForInv = await store.getBusinessSettings();
+        if (body.sendWhatsapp !== false && bizSettingsForInv.waNotifyOnInvoice) {
           const cashBanks = await store.listCashBankAccounts();
           const waMessage = buildInvoiceWaMessage({
             customerName: result.salesInvoice.customerName,
@@ -1118,6 +1159,9 @@ async function startServer(): Promise<void> {
             totalAmount: result.salesInvoice.totalAmount,
             paymentMethodsText: formatPaymentMethodsText(cashBanks),
             req,
+            customTemplate: bizSettingsForInv.waInvoiceTemplate,
+            businessName: bizSettingsForInv.businessName,
+            businessWhatsapp: bizSettingsForInv.whatsapp,
           });
 
           const waResult = await dispatchFonnteWhatsApp({
@@ -1371,7 +1415,12 @@ async function startServer(): Promise<void> {
       try {
         const result = await store.approveInvoicePayment(String(req.params.id), req.authUser!);
         const sendWhatsapp = req.body?.sendWhatsapp !== false;
-        if (sendWhatsapp && result.payment.customerPhone?.trim()) {
+        const bizSettingsForPay = await store.getBusinessSettings();
+        if (
+          sendWhatsapp &&
+          bizSettingsForPay.waNotifyOnPaymentApproved &&
+          result.payment.customerPhone?.trim()
+        ) {
           const waMessage = buildPaymentSuccessWaMessage({
             customerName: result.payment.customerName,
             invoiceNumber: result.payment.invoiceNumber,
@@ -1380,6 +1429,9 @@ async function startServer(): Promise<void> {
             amountPaid: result.payment.amount,
             remainingAmount: result.payment.remainingAfter,
             req,
+            customTemplate: bizSettingsForPay.waPaymentApprovedTemplate,
+            businessName: bizSettingsForPay.businessName,
+            businessWhatsapp: bizSettingsForPay.whatsapp,
           });
           const waResult = await dispatchFonnteWhatsApp({
             phone: result.payment.customerPhone,
@@ -2954,9 +3006,13 @@ async function startServer(): Promise<void> {
       let notificationStatus: string = 'skipped';
       let waNote = '';
       if (!result.duplicate && result.salesInvoice) {
+        const bizSettingsForWp = await store.getBusinessSettings();
         const inv = result.salesInvoice;
         const recipientPhone = inv.customerPhone?.trim();
-        if (recipientPhone) {
+        if (!bizSettingsForWp.waNotifyOnWpPublish) {
+          notificationStatus = 'skipped';
+          waNote = ' · WA dinonaktifkan di Settingan Bisnis';
+        } else if (recipientPhone) {
           const cashBanks = await store.listCashBankAccounts();
           const itemsLabel = inv.items.map((i) => i.productName).join(', ');
           const serviceLabel = inv.clientName
@@ -2971,6 +3027,9 @@ async function startServer(): Promise<void> {
             totalAmount: inv.totalAmount,
             paymentMethodsText: formatPaymentMethodsText(cashBanks),
             req,
+            customTemplate: bizSettingsForWp.waInvoiceTemplate,
+            businessName: bizSettingsForWp.businessName,
+            businessWhatsapp: bizSettingsForWp.whatsapp,
           });
           const waResult = await dispatchFonnteWhatsApp({
             phone: recipientPhone,
@@ -3352,6 +3411,118 @@ async function startServer(): Promise<void> {
         res.json({ homepageMedia });
       } catch {
         res.status(500).json({ error: 'Gagal menyimpan pengaturan foto beranda.' });
+      }
+    },
+  );
+
+  // ── Business & Fonnte WhatsApp Settings ────────────────────────────────────
+
+  app.get(
+    '/api/settings/business',
+    requireAuth,
+    requireRole(['super_admin', 'admin']),
+    async (_req: AuthenticatedRequest, res: Response) => {
+      try {
+        const businessSettings = await store.getBusinessSettings();
+        res.json({
+          businessSettings,
+          fonnteConfigured: isFonnteConfigured(),
+        });
+      } catch {
+        res.status(500).json({ error: 'Gagal memuat pengaturan bisnis.' });
+      }
+    },
+  );
+
+  app.put(
+    '/api/settings/business',
+    requireAuth,
+    requireRole(['super_admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = (req.body || {}) as Record<string, unknown>;
+        if (body.logoUrl !== undefined && body.logoUrl !== '') {
+          if (typeof body.logoUrl !== 'string' || !isSafeHomepageImageUrl(body.logoUrl)) {
+            res.status(400).json({
+              error: 'URL logo harus berupa hasil unggahan media atau tautan https:// / http:// yang valid.',
+            });
+            return;
+          }
+        }
+        const pickStr = (k: string) =>
+          typeof body[k] === 'string' ? (body[k] as string) : undefined;
+        const pickBool = (k: string) =>
+          typeof body[k] === 'boolean' ? (body[k] as boolean) : undefined;
+
+        const businessSettings = await store.updateBusinessSettings(
+          {
+            businessName: pickStr('businessName'),
+            tagline: pickStr('tagline'),
+            logoUrl: body.logoUrl === '' ? '' : pickStr('logoUrl'),
+            address: pickStr('address'),
+            whatsapp: pickStr('whatsapp'),
+            email: pickStr('email'),
+            website: pickStr('website'),
+            operatingHours: pickStr('operatingHours'),
+            taxId: pickStr('taxId'),
+            invoiceFooterNote: pickStr('invoiceFooterNote'),
+            paymentNote: pickStr('paymentNote'),
+            waNotifyOnInvoice: pickBool('waNotifyOnInvoice'),
+            waNotifyOnPaymentApproved: pickBool('waNotifyOnPaymentApproved'),
+            waNotifyOnWpPublish: pickBool('waNotifyOnWpPublish'),
+            waInvoiceTemplate: pickStr('waInvoiceTemplate'),
+            waPaymentApprovedTemplate: pickStr('waPaymentApprovedTemplate'),
+          },
+          req.authUser!.name,
+        );
+        res.json({
+          businessSettings,
+          fonnteConfigured: isFonnteConfigured(),
+        });
+      } catch {
+        res.status(500).json({ error: 'Gagal menyimpan pengaturan bisnis.' });
+      }
+    },
+  );
+
+  app.post(
+    '/api/settings/business/test-whatsapp',
+    requireAuth,
+    requireRole(['super_admin', 'admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = (req.body || {}) as { phone?: string; message?: string };
+        const cleanPhone = String(body.phone || '').trim();
+        if (!cleanPhone) {
+          res.status(400).json({ error: 'Masukkan nomor WhatsApp tujuan pengujian.' });
+          return;
+        }
+        const biz = await store.getBusinessSettings();
+        const message =
+          String(body.message || '').trim() ||
+          `Halo! Ini adalah pesan uji coba integrasi WhatsApp Fonnte dari *${biz.businessName}*.`;
+        const waResult = await dispatchFonnteWhatsApp({
+          phone: cleanPhone,
+          message,
+        });
+        await store.addNotificationLog({
+          recipientPhone: normalizeIndoPhone(cleanPhone),
+          recipientName: req.authUser!.name,
+          eventType: 'manual_test',
+          invoiceNumber: 'TEST-FONNTE',
+          message,
+          deliveryMode: waResult.deliveryMode,
+          status: waResult.status,
+          providerResponse: waResult.providerResponse,
+        });
+        res.json({
+          ok: waResult.status !== 'failed',
+          deliveryMode: waResult.deliveryMode,
+          status: waResult.status,
+          providerResponse: waResult.providerResponse,
+        });
+      } catch {
+        res.status(500).json({ error: 'Gagal mengirim pesan uji coba WhatsApp.' });
       }
     },
   );

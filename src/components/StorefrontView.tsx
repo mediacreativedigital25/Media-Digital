@@ -39,6 +39,7 @@ import type {
   NotificationLog,
   OrderRecord,
   Product,
+  PublicBusinessSettings,
   PublicUser,
 } from '../types/domain.ts';
 import { BankLogoBadge } from './BankLogoBadge.tsx';
@@ -209,6 +210,7 @@ interface StorefrontViewProps {
   partnerCodes: Array<{ code: string; name: string }>;
   paymentMethods: CashBankAccount[];
   homepageMedia?: HomepageMediaSettings | null;
+  businessSettings?: PublicBusinessSettings | null;
   currentUser: PublicUser | null;
   authToken: string | null;
   isDark?: boolean;
@@ -228,6 +230,7 @@ export function StorefrontView({
   partnerCodes,
   paymentMethods,
   homepageMedia,
+  businessSettings,
   currentUser,
   authToken,
   isDark = false,
@@ -246,6 +249,24 @@ export function StorefrontView({
   const [activePreviewImage, setActivePreviewImage] = useState('');
   const [copiedDemoField, setCopiedDemoField] = useState<string | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const brandName = businessSettings?.businessName?.trim() || 'Media Creative Digital';
+  const brandTagline =
+    businessSettings?.tagline?.trim() || 'Digital Solutions & Creative Technology';
+  const brandLogoUrl =
+    businessSettings?.logoUrl && isSafeMediaUrl(businessSettings.logoUrl)
+      ? businessSettings.logoUrl
+      : '';
+  const brandWhatsappRaw = businessSettings?.whatsapp?.trim() || WHATSAPP_NUMBER_DISPLAY;
+  const brandWhatsappDigits = (() => {
+    const digits = brandWhatsappRaw.replace(/\D/g, '');
+    if (!digits) return '6285158636606';
+    if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+    return digits;
+  })();
+  const brandConsultUrl = businessSettings?.whatsapp?.trim()
+    ? `https://wa.me/${brandWhatsappDigits}?text=${encodeURIComponent(`Halo ${brandName}, saya tertarik dengan produk dan layanan yang ditawarkan. Saya ingin mendapatkan informasi dan konsultasi lebih lanjut.`)}`
+    : WHATSAPP_CONSULT_URL;
+  const brandDirectWaUrl = `https://wa.me/${brandWhatsappDigits}`;
   const heroImageUrl =
     homepageMedia?.heroImageUrl && isSafeMediaUrl(homepageMedia.heroImageUrl)
       ? homepageMedia.heroImageUrl
@@ -632,9 +653,17 @@ export function StorefrontView({
               setMobileNavOpen(false);
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="min-w-0 truncate font-display text-[15px] font-bold tracking-tight text-[#1D2129] whitespace-nowrap transition-colors hover:text-[#1677FF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1677FF] focus-visible:ring-offset-2 sm:text-base lg:text-lg dark:text-white dark:hover:text-[#60A5FA] dark:focus-visible:ring-offset-[#0F172A]"
+            className="flex min-w-0 items-center gap-2.5 truncate font-display text-[15px] font-bold tracking-tight text-[#1D2129] whitespace-nowrap transition-colors hover:text-[#1677FF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1677FF] focus-visible:ring-offset-2 sm:text-base lg:text-lg dark:text-white dark:hover:text-[#60A5FA] dark:focus-visible:ring-offset-[#0F172A]"
           >
-            Media Creative Digital
+            {brandLogoUrl && (
+              <img
+                src={brandLogoUrl}
+                alt={brandName}
+                referrerPolicy="no-referrer"
+                className="h-8 w-8 shrink-0 rounded-lg border border-[#E6E8EC] bg-white object-contain p-0.5 dark:border-slate-700"
+              />
+            )}
+            <span className="truncate">{brandName}</span>
           </a>
 
           {/* Tengah: Navigasi Desktop */}
@@ -1403,7 +1432,7 @@ export function StorefrontView({
 
           <div className="mt-8 flex flex-col items-center justify-center gap-3.5">
             <a
-              href={WHATSAPP_CONSULT_URL}
+              href={brandConsultUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex min-h-[36px] items-center justify-center gap-2 rounded-lg bg-[#16A34A] px-4 py-2 text-xs font-semibold text-white whitespace-nowrap transition-[background-color,transform] duration-200 hover:-translate-y-0.5 hover:bg-[#15803D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#0F2547] motion-reduce:transition-none dark:focus-visible:ring-offset-[#0B1B36]"
@@ -1420,7 +1449,7 @@ export function StorefrontView({
             </a>
 
             <p className="font-mono-tabular text-xs text-slate-300">
-              WhatsApp: {WHATSAPP_NUMBER_DISPLAY}
+              WhatsApp: {brandWhatsappRaw}
             </p>
           </div>
         </div>
@@ -1432,18 +1461,33 @@ export function StorefrontView({
           <div className="grid grid-cols-1 gap-10 sm:grid-cols-2 lg:grid-cols-12 lg:gap-8">
             {/* Kolom 1 — Brand Identity */}
             <div className="sm:col-span-2 lg:col-span-4 lg:pr-6">
-              <div className="font-display text-lg font-bold tracking-tight text-[#1D2129] dark:text-white">
-                Media Creative Digital
+              <div className="flex items-center gap-2.5">
+                {brandLogoUrl && (
+                  <img
+                    src={brandLogoUrl}
+                    alt={brandName}
+                    referrerPolicy="no-referrer"
+                    className="h-9 w-9 shrink-0 rounded-lg border border-[#E6E8EC] bg-white object-contain p-0.5 dark:border-slate-700"
+                  />
+                )}
+                <div className="font-display text-lg font-bold tracking-tight text-[#1D2129] dark:text-white">
+                  {brandName}
+                </div>
               </div>
               <p className="mt-1 text-xs font-semibold text-[#1677FF] dark:text-[#60A5FA]">
-                Digital Solutions &amp; Creative Technology
+                {brandTagline}
               </p>
               <p className="mt-3 max-w-sm text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                Media Creative Digital merupakan penyedia solusi teknologi digital yang mengembangkan
+                {brandName} merupakan penyedia solusi teknologi digital yang mengembangkan
                 berbagai produk dan layanan, mulai dari undangan digital, sistem manajemen acara,
                 website profesional, hingga aplikasi bisnis untuk membantu individu dan perusahaan
                 berkembang di era digital.
               </p>
+              {businessSettings?.address && (
+                <p className="mt-3 max-w-sm text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                  {businessSettings.address}
+                </p>
+              )}
             </div>
 
             {/* Kolom 2 — Produk Digital */}
@@ -1594,7 +1638,7 @@ export function StorefrontView({
 
               <div className="mt-5 pt-4 border-t border-[#E6E8EC] dark:border-slate-800">
                 <a
-                  href="https://wa.me/6285158636606"
+                  href={brandDirectWaUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-2 text-sm font-medium text-[#1D2129] transition-colors hover:text-[#1677FF] focus-visible:outline-none focus-visible:underline dark:text-slate-200 dark:hover:text-[#60A5FA]"
@@ -1607,14 +1651,19 @@ export function StorefrontView({
                   >
                     <path d="M20.52 3.48A11.86 11.86 0 0 0 12.06 0C5.49 0 .14 5.35.14 11.92c0 2.1.55 4.15 1.59 5.96L0 24l6.3-1.65a11.9 11.9 0 0 0 5.76 1.47h.01c6.57 0 11.92-5.35 11.92-11.92 0-3.19-1.24-6.18-3.47-8.42Zm-8.46 18.32h-.01a9.89 9.89 0 0 1-5.04-1.38l-.36-.21-3.74.98 1-3.65-.24-.37a9.88 9.88 0 0 1-1.52-5.25c0-5.46 4.44-9.9 9.91-9.9 2.64 0 5.13 1.03 7 2.9a9.84 9.84 0 0 1 2.9 7c0 5.46-4.44 9.88-9.9 9.88Zm5.43-7.41c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.16-.17.2-.35.22-.64.07-.3-.15-1.26-.46-2.39-1.48-.88-.79-1.48-1.76-1.65-2.06-.17-.3-.02-.46.13-.6.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.07-.15-.67-1.62-.92-2.22-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.79.37-.27.3-1.04 1.02-1.04 2.48 0 1.46 1.07 2.88 1.21 3.08.15.2 2.1 3.2 5.08 4.49.71.3 1.26.49 1.69.62.71.23 1.36.2 1.87.12.57-.09 1.76-.72 2.01-1.41.25-.7.25-1.29.17-1.41-.07-.12-.27-.2-.57-.35Z" />
                   </svg>
-                  <span className="font-mono-tabular">0851-5863-6606</span>
+                  <span className="font-mono-tabular">{brandWhatsappRaw}</span>
                 </a>
+                {businessSettings?.email && (
+                  <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    {businessSettings.email}
+                  </p>
+                )}
               </div>
             </nav>
           </div>
 
           <div className="mt-12 flex flex-col justify-between gap-2 border-t border-[#E6E8EC] pt-6 text-xs text-slate-500 sm:flex-row sm:items-center dark:border-slate-800 dark:text-slate-400">
-            <span>© {new Date().getFullYear()} Media Creative Digital. All rights reserved.</span>
+            <span>© {new Date().getFullYear()} {brandName}. All rights reserved.</span>
             <span>Built with Love, Shared with Happiness.</span>
           </div>
         </div>

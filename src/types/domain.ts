@@ -480,5 +480,35 @@ export interface HomepageMediaSettings {
   updatedBy?: string;
 }
 
+export interface BusinessSettings {
+  businessName: string;
+  tagline: string;
+  logoUrl?: string;
+  address: string;
+  whatsapp: string;
+  email: string;
+  website: string;
+  operatingHours: string;
+  taxId?: string;
+  invoiceFooterNote: string;
+  paymentNote: string;
+  waNotifyOnInvoice: boolean;
+  waNotifyOnPaymentApproved: boolean;
+  waNotifyOnWpPublish: boolean;
+  waInvoiceTemplate: string;
+  waPaymentApprovedTemplate: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export type PublicBusinessSettings = Omit<
+  BusinessSettings,
+  | 'waNotifyOnInvoice'
+  | 'waNotifyOnPaymentApproved'
+  | 'waNotifyOnWpPublish'
+  | 'waInvoiceTemplate'
+  | 'waPaymentApprovedTemplate'
+>;
+
 
 

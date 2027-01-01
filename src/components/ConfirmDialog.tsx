@@ -13,10 +13,10 @@ import {
   CheckCircle2,
   HelpCircle,
   Info,
-  Loader2,
   Save,
   X,
 } from 'lucide-react';
+import { LottieSpinner } from './LottieSpinner.tsx';
 
 export type ConfirmVariant = 'save' | 'delete' | 'primary';
 export type AlertVariant = 'success' | 'error' | 'info';
@@ -372,10 +372,8 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
                 )}
 
                 {phase.kind === 'loading' && (
-                  <div className="flex flex-col items-center justify-center gap-3 text-center">
-                    <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[#E6F4FF] text-[#1677FF] dark:bg-blue-950/50 dark:text-blue-400">
-                      <Loader2 className="h-5 w-5 animate-spin" />
-                    </div>
+                  <div className="flex flex-col items-center justify-center gap-2 text-center">
+                    <LottieSpinner sizeClass="h-16 w-16" fallbackIconClass="h-6 w-6" />
                     <p className="text-xs font-semibold text-[#1D2129] dark:text-white">
                       {phase.message}
                     </p>
