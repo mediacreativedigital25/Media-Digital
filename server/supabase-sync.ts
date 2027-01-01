@@ -461,6 +461,12 @@ function mapInvoicePaymentToRow(p: InvoicePaymentRecord): Record<string, unknown
     remaining_after: toNum(p.remainingAfter, 0),
     notes: p.notes ?? '',
     received_by: p.receivedBy ?? '',
+    status: p.status || 'approved',
+    proof_url: p.proofUrl || null,
+    submitted_by: p.submittedBy || null,
+    approved_by: p.approvedBy || null,
+    approved_at: p.approvedAt || null,
+    rejection_reason: p.rejectionReason || null,
     created_at: p.createdAt || new Date().toISOString(),
   };
 }
@@ -803,6 +809,15 @@ function rowToInvoicePayment(r: Record<string, unknown>): InvoicePaymentRecord {
     remainingAfter: toNum(r.remaining_after, 0),
     notes: String(r.notes ?? ''),
     receivedBy: String(r.received_by ?? ''),
+    status:
+      r.status === 'pending' || r.status === 'rejected' || r.status === 'approved'
+        ? r.status
+        : 'approved',
+    proofUrl: toOptStr(r.proof_url),
+    submittedBy: toOptStr(r.submitted_by),
+    approvedBy: toOptStr(r.approved_by),
+    approvedAt: toOptStr(r.approved_at),
+    rejectionReason: toOptStr(r.rejection_reason),
     createdAt: String(r.created_at),
   };
 }

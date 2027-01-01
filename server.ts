@@ -476,6 +476,7 @@ async function startServer(): Promise<void> {
       }
 
       const salesInv = await store.findSalesInvoicePublic(order.invoiceNumber);
+      const paymentHistory = await store.listPublicPaymentsForInvoice(order.invoiceNumber);
       const salesInvoiceSummary = salesInv
         ? {
             invoiceNumber: salesInv.invoiceNumber,
@@ -497,10 +498,10 @@ async function startServer(): Promise<void> {
         : undefined;
 
       if (isStaff) {
-        res.json({ order, salesInvoiceSummary });
+        res.json({ order, salesInvoiceSummary, paymentHistory });
       } else {
         const { estimatedCost: _est, commissionAmount: _comm, ...publicOrder } = order;
-        res.json({ order: publicOrder, salesInvoiceSummary });
+        res.json({ order: publicOrder, salesInvoiceSummary, paymentHistory });
       }
     } catch {
       res.status(500).json({ error: 'Gagal memuat data invoice.' });
@@ -560,7 +561,50 @@ async function startServer(): Promise<void> {
           uploadedBy: actorUser?.name || order.clientName,
         });
 
-        const updated = await store.attachPaymentProof(order.id, uploaded.url);
+        const salesInv = await store.findSalesInvoicePublic(order.invoiceNumber);
+        let updated = order;
+        let pendingPayment:
+          | {
+              id: string;
+              paymentNumber: string;
+              amount: number;
+              status?: string;
+            }
+          | undefined;
+
+        if (salesInv) {
+          const submittedAmount = Number(req.body?.amount || 0);
+          const submittedMethod = String(
+            req.body?.paymentMethod || order.paymentMethodName || 'Transfer Bank',
+          ).trim();
+          const submittedTypeRaw = String(req.body?.paymentType || '').trim();
+          const submittedType =
+            submittedTypeRaw === 'dp' || submittedTypeRaw === 'cicil' || submittedTypeRaw === 'lunas'
+              ? submittedTypeRaw
+              : undefined;
+          const submittedDate = String(req.body?.paymentDate || '').trim() || undefined;
+          const submittedNotes = String(req.body?.notes || '').trim() || undefined;
+
+          const created = await store.submitPendingInvoicePayment({
+            invoiceNumber: salesInv.invoiceNumber,
+            paymentDate: submittedDate,
+            paymentType: submittedType,
+            paymentMethod: submittedMethod,
+            amount: submittedAmount > 0 ? submittedAmount : undefined,
+            proofUrl: uploaded.url,
+            notes: submittedNotes,
+            submittedBy: actorUser?.name || order.clientName,
+          });
+          updated = created.order ?? (await store.attachPaymentProof(order.id, uploaded.url));
+          pendingPayment = {
+            id: created.payment.id,
+            paymentNumber: created.payment.paymentNumber,
+            amount: created.payment.amount,
+            status: created.payment.status,
+          };
+        } else {
+          updated = await store.attachPaymentProof(order.id, uploaded.url);
+        }
 
         const waMessage = buildPaymentProofReceivedWaMessage({
           customerName: updated.clientName,
@@ -582,7 +626,7 @@ async function startServer(): Promise<void> {
           providerResponse: waRes.providerResponse,
         });
 
-        res.json({ order: updated });
+        res.json({ order: updated, payment: pendingPayment });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Gagal mengunggah bukti pembayaran.';
         res.status(400).json({ error: message });
@@ -1284,6 +1328,97 @@ async function startServer(): Promise<void> {
         res.status(201).json(result);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Gagal menyimpan penerimaan pembayaran.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.put(
+    '/api/payments/:id',
+    requireAuth,
+    requireRole(['super_admin', 'admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = req.body as {
+          paymentDate?: string;
+          paymentType?: 'dp' | 'cicil' | 'lunas';
+          paymentMethod?: string;
+          amount?: number;
+          notes?: string;
+        };
+        const result = await store.updatePendingInvoicePayment(String(req.params.id), {
+          paymentDate: body.paymentDate,
+          paymentType: body.paymentType,
+          paymentMethod: body.paymentMethod,
+          amount: body.amount !== undefined ? Number(body.amount) : undefined,
+          notes: body.notes,
+          actorUser: req.authUser!,
+        });
+        res.json(result);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Gagal memperbarui data pembayaran pending.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/payments/:id/approve',
+    requireAuth,
+    requireRole(['super_admin', 'admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const result = await store.approveInvoicePayment(String(req.params.id), req.authUser!);
+        const sendWhatsapp = req.body?.sendWhatsapp !== false;
+        if (sendWhatsapp && result.payment.customerPhone?.trim()) {
+          const waMessage = buildPaymentSuccessWaMessage({
+            customerName: result.payment.customerName,
+            invoiceNumber: result.payment.invoiceNumber,
+            paymentDate: result.payment.paymentDate,
+            productName: result.salesInvoice.items.map((i) => i.productName).join(', '),
+            amountPaid: result.payment.amount,
+            remainingAmount: result.payment.remainingAfter,
+            req,
+          });
+          const waResult = await dispatchFonnteWhatsApp({
+            phone: result.payment.customerPhone,
+            message: waMessage,
+          });
+          await store.addNotificationLog({
+            recipientPhone: result.payment.customerPhone,
+            recipientName: result.payment.customerName,
+            eventType: result.payment.remainingAfter === 0 ? 'payment_verified' : 'payment_submitted',
+            invoiceNumber: result.payment.invoiceNumber,
+            message: waMessage,
+            deliveryMode: waResult.deliveryMode,
+            status: waResult.status,
+            providerResponse: waResult.providerResponse,
+          });
+        }
+        res.json(result);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal menyetujui pembayaran.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/payments/:id/reject',
+    requireAuth,
+    requireRole(['super_admin', 'admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const reason = String(req.body?.reason || '').trim();
+        const result = await store.rejectInvoicePayment(
+          String(req.params.id),
+          reason,
+          req.authUser!,
+        );
+        res.json(result);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal menolak pembayaran.';
         res.status(400).json({ error: message });
       }
     },
@@ -2817,6 +2952,7 @@ async function startServer(): Promise<void> {
       });
 
       let notificationStatus: string = 'skipped';
+      let waNote = '';
       if (!result.duplicate && result.salesInvoice) {
         const inv = result.salesInvoice;
         const recipientPhone = inv.customerPhone?.trim();
@@ -2851,14 +2987,34 @@ async function startServer(): Promise<void> {
             providerResponse: waResult.providerResponse,
           });
           notificationStatus = waResult.status;
+          if (waResult.status === 'sent') {
+            waNote = ` · WA terkirim ke ${recipientPhone}`;
+          } else if (waResult.status === 'simulated') {
+            waNote = ' · WA simulasi (FONNTE_TOKEN belum dipasang di server)';
+          } else {
+            waNote = ` · WA gagal: ${waResult.providerResponse.slice(0, 120)}`;
+          }
         } else {
           notificationStatus = 'skipped_no_phone';
+          waNote = ` · WA dilewati (nomor WhatsApp akun ${inv.customerEmail || inv.customerName} belum diisi)`;
+          await store.addNotificationLog({
+            recipientPhone: '-',
+            recipientName: inv.customerName,
+            eventType: 'order_created',
+            invoiceNumber: inv.invoiceNumber,
+            message: `Notifikasi otomatis dilewati karena nomor WhatsApp akun ${inv.customerEmail || inv.customerName} kosong.`,
+            deliveryMode: isFonnteConfigured() ? 'fonnte_live' : 'simulasi',
+            status: 'failed',
+            providerResponse: 'Nomor WhatsApp pengguna belum diisi di menu Pengguna & Role.',
+          });
         }
+      } else if (result.duplicate) {
+        waNote = ' · WA tidak dikirim ulang (duplikat)';
       }
 
       const responseMsg = result.duplicate
-        ? `Order & Invoice untuk Post #${wpPostId} sudah pernah dibuat (${result.salesOrder.soNumber}${result.salesInvoice ? ` / ${result.salesInvoice.invoiceNumber}` : ''}).`
-        : `Sales Order ${result.salesOrder.soNumber} langsung terkonfirmasi dan Invoice ${result.salesInvoice?.invoiceNumber || ''} berhasil diterbitkan.`;
+        ? `Order & Invoice untuk Post #${wpPostId} sudah pernah dibuat (${result.salesOrder.soNumber}${result.salesInvoice ? ` / ${result.salesInvoice.invoiceNumber}` : ''})${waNote}.`
+        : `Sales Order ${result.salesOrder.soNumber} langsung terkonfirmasi dan Invoice ${result.salesInvoice?.invoiceNumber || ''} berhasil diterbitkan${waNote}.`;
 
       pushWpWebhookLog({
         statusCode: result.duplicate ? 200 : 201,

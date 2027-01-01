@@ -84,7 +84,10 @@ export function FinancialReportSection({
 
   const availableMonths = useMemo(() => {
     const set = new Set<string>();
-    for (const p of invoicePayments) if (p.paymentDate) set.add(p.paymentDate.slice(0, 7));
+    for (const p of invoicePayments) {
+      if ((p.status ?? 'approved') !== 'approved') continue;
+      if (p.paymentDate) set.add(p.paymentDate.slice(0, 7));
+    }
     for (const o of orders) if (o.createdAt) set.add((o.paidAt || o.createdAt).slice(0, 7));
     for (const tx of expenseTransactions) if (tx.transactionDate) set.add(tx.transactionDate.slice(0, 7));
     for (const c of costs) if (c.expenseDate) set.add(c.expenseDate.slice(0, 7));
@@ -158,6 +161,7 @@ export function FinancialReportSection({
 
     const coveredInvoices = new Set<string>();
     for (const p of invoicePayments) {
+      if ((p.status ?? 'approved') !== 'approved') continue;
       coveredInvoices.add(p.invoiceNumber.trim().toUpperCase());
       const inv =
         invoiceById.get(p.invoiceId) ??

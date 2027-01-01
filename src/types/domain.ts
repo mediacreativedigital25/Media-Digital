@@ -428,6 +428,8 @@ export interface SalesInvoice {
   paidAt?: string;
 }
 
+export type InvoicePaymentStatus = 'pending' | 'approved' | 'rejected';
+
 export interface InvoicePaymentRecord {
   id: string;
   paymentNumber: string;
@@ -448,6 +450,12 @@ export interface InvoicePaymentRecord {
   remainingAfter: number;
   notes: string;
   receivedBy: string;
+  status?: InvoicePaymentStatus;
+  proofUrl?: string;
+  submittedBy?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
   createdAt: string;
 }
 

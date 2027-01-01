@@ -2,20 +2,27 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Banknote,
   Check,
+  CheckCircle2,
   ChevronDown,
+  Clock,
+  ExternalLink,
   Eye,
+  Pencil,
   Plus,
   Printer,
+  Save,
   Search,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
-import { apiFetch, formatDateShort, formatRupiah } from '../lib/api.ts';
+import { apiFetch, formatDateShort, formatRupiah, isSafeMediaUrl } from '../lib/api.ts';
 import type {
   BusinessLine,
   BusinessLineKey,
   CashBankAccount,
   InvoicePaymentRecord,
+  InvoicePaymentStatus,
   PaymentSchemeType,
   PaymentStatus,
   PublicUser,
@@ -80,6 +87,22 @@ const USER_ROLE_LABELS: Record<UserRole, string> = {
 
 const DEFAULT_FALLBACK_METHODS = ['Transfer BCA', 'Transfer Mandiri', 'QRIS', 'Kas Tunai Kantor'];
 
+const PAYMENT_RECORD_STATUS_LABELS: Record<InvoicePaymentStatus, string> = {
+  pending: 'Pending',
+  approved: 'Disetujui',
+  rejected: 'Ditolak',
+};
+
+const PAYMENT_RECORD_STATUS_COLORS: Record<InvoicePaymentStatus, string> = {
+  pending: 'text-[#FAAD14]',
+  approved: 'text-[#52C41A]',
+  rejected: 'text-[#FF4D4F]',
+};
+
+function getPaymentStatus(p: InvoicePaymentRecord): InvoicePaymentStatus {
+  return p.status ?? 'approved';
+}
+
 function getInvoiceAmounts(inv: SalesInvoice) {
   const paid = Math.max(0, inv.paidAmount ?? (inv.paymentStatus === 'paid' ? inv.totalAmount : 0));
   const remaining = Math.max(0, inv.remainingAmount ?? inv.totalAmount - paid);
@@ -112,17 +135,34 @@ export function PaymentSection({
 
   // Terima Pembayaran filters
   const [paySearch, setPaySearch] = useState('');
+  const [payStatusFilter, setPayStatusFilter] = useState<'all' | InvoicePaymentStatus>('all');
   const [payTypeFilter, setPayTypeFilter] = useState<'all' | PaymentSchemeType>('all');
   const [payMethodFilter, setPayMethodFilter] = useState<'all' | string>('all');
   const [payDateFrom, setPayDateFrom] = useState('');
   const [payDateTo, setPayDateTo] = useState('');
   const [payPageSize, setPayPageSize] = useState(10);
 
+  // Edit / Approval / Reject state for pending payments
+  const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
+  const [editDate, setEditDate] = useState('');
+  const [editType, setEditType] = useState<PaymentSchemeType>('lunas');
+  const [editMethod, setEditMethod] = useState('');
+  const [editAmount, setEditAmount] = useState<number>(0);
+  const [editNotes, setEditNotes] = useState('');
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState('');
+  const [approveSendWa, setApproveSendWa] = useState(true);
+  const [rejectOpen, setRejectOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectError, setRejectError] = useState('');
+
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null,
   );
+
+  const canValidatePayment = currentUser.role === 'super_admin' || currentUser.role === 'admin';
 
   const dashboardAccounts = useMemo(
     () => cashBankAccounts.filter((acc) => acc.isActive && acc.showInDashboard),
@@ -298,9 +338,16 @@ export function PaymentSection({
     });
   }, [outstandingInvoices, invoicePickerSearch]);
 
+  const pendingPaymentsCount = useMemo(
+    () => payments.filter((p) => getPaymentStatus(p) === 'pending').length,
+    [payments],
+  );
+
   const filteredPayments = useMemo(() => {
     const q = paySearch.trim().toLowerCase();
     return payments.filter((p) => {
+      const status = getPaymentStatus(p);
+      const matchStatus = payStatusFilter === 'all' || status === payStatusFilter;
       const matchType = payTypeFilter === 'all' || p.paymentType === payTypeFilter;
       const matchMethod = payMethodFilter === 'all' || p.paymentMethod === payMethodFilter;
       const matchFrom = !payDateFrom || p.paymentDate >= payDateFrom;
@@ -312,9 +359,9 @@ export function PaymentSection({
         p.soNumber.toLowerCase().includes(q) ||
         (p.customerCode || '').toLowerCase().includes(q) ||
         p.customerName.toLowerCase().includes(q);
-      return matchType && matchMethod && matchFrom && matchTo && matchSearch;
+      return matchStatus && matchType && matchMethod && matchFrom && matchTo && matchSearch;
     });
-  }, [payments, paySearch, payTypeFilter, payMethodFilter, payDateFrom, payDateTo]);
+  }, [payments, paySearch, payStatusFilter, payTypeFilter, payMethodFilter, payDateFrom, payDateTo]);
 
   const displayedPayments = useMemo(
     () => filteredPayments.slice(0, payPageSize),
@@ -322,7 +369,10 @@ export function PaymentSection({
   );
 
   const totalReceivedFiltered = useMemo(
-    () => filteredPayments.reduce((s, p) => s + p.amount, 0),
+    () =>
+      filteredPayments
+        .filter((p) => getPaymentStatus(p) === 'approved')
+        .reduce((s, p) => s + p.amount, 0),
     [filteredPayments],
   );
 
@@ -330,6 +380,15 @@ export function PaymentSection({
     if (mode !== 'receive_payment' || route.view !== 'detail' || !route.paymentId) return null;
     return payments.find((p) => p.id === route.paymentId) || null;
   }, [mode, route.view, route.paymentId, payments]);
+
+  useEffect(() => {
+    setEditingPaymentId(null);
+    setEditError('');
+    setRejectOpen(false);
+    setRejectReason('');
+    setRejectError('');
+    setApproveSendWa(true);
+  }, [route.view, route.paymentId]);
 
   function handleSelectInvoiceForPayment(inv: SalesInvoice) {
     const { paid, remaining } = getInvoiceAmounts(inv);
@@ -456,6 +515,119 @@ export function PaymentSection({
         type: 'error',
         text: err instanceof Error ? err.message : 'Gagal membatalkan penerimaan pembayaran.',
       });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function startEditPayment(p: InvoicePaymentRecord) {
+    setEditingPaymentId(p.id);
+    setEditDate(p.paymentDate);
+    setEditType(p.paymentType);
+    setEditMethod(p.paymentMethod);
+    setEditAmount(p.amount);
+    setEditNotes(p.notes || '');
+    setEditError('');
+    setRejectOpen(false);
+  }
+
+  async function handleSaveEditPayment(e: FormEvent, p: InvoicePaymentRecord) {
+    e.preventDefault();
+    setEditError('');
+    const roundedAmount = Math.round(editAmount || 0);
+    if (roundedAmount <= 0) {
+      setEditError('Nominal pembayaran harus lebih dari Rp 0.');
+      return;
+    }
+    setEditSaving(true);
+    try {
+      await apiFetch(`/api/payments/${encodeURIComponent(p.id)}`, {
+        method: 'PUT',
+        token: authToken,
+        body: JSON.stringify({
+          paymentDate: editDate,
+          paymentType: editType,
+          paymentMethod: editMethod,
+          amount: roundedAmount,
+          notes: editNotes,
+        }),
+      });
+      await onRefresh();
+      setEditingPaymentId(null);
+      setFeedback({
+        type: 'success',
+        text: `Data pembayaran ${p.paymentNumber} diperbarui. Silakan lanjutkan Approval jika sudah sesuai.`,
+      });
+    } catch (err) {
+      loading.stop();
+      setEditError(err instanceof Error ? err.message : 'Gagal memperbarui data pembayaran.');
+    } finally {
+      setEditSaving(false);
+    }
+  }
+
+  async function handleApprovePayment(p: InvoicePaymentRecord) {
+    const ok = await confirm({
+      title: 'Konfirmasi Approval Pembayaran',
+      message: `Setujui pembayaran ${p.paymentNumber} sebesar ${formatRupiah(p.amount)} untuk invoice ${p.invoiceNumber}? Saldo tagihan, status order, dan laporan keuangan akan diperbarui.`,
+      confirmLabel: 'Ya, Setujui',
+      cancelLabel: 'Batal',
+      variant: 'save',
+    });
+    if (!ok) return;
+    setBusyId(p.id);
+    setFeedback(null);
+    try {
+      await apiFetch(`/api/payments/${encodeURIComponent(p.id)}/approve`, {
+        method: 'POST',
+        token: authToken,
+        body: JSON.stringify({ sendWhatsapp: approveSendWa }),
+      });
+      const msg = `Pembayaran ${p.paymentNumber} (${formatRupiah(p.amount)}) telah disetujui.`;
+      await onRefresh();
+      setEditingPaymentId(null);
+      setRejectOpen(false);
+      setFeedback({ type: 'success', text: msg });
+      await showAlert({
+        title: 'Pembayaran Disetujui',
+        message: msg,
+        variant: 'success',
+      });
+    } catch (err) {
+      loading.stop();
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gagal menyetujui pembayaran.',
+      });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleRejectPayment(p: InvoicePaymentRecord) {
+    const cleanReason = rejectReason.trim();
+    if (!cleanReason) {
+      setRejectError('Isi alasan penolakan agar pelanggan mengetahui perbaikannya.');
+      return;
+    }
+    setRejectError('');
+    setBusyId(p.id);
+    setFeedback(null);
+    try {
+      await apiFetch(`/api/payments/${encodeURIComponent(p.id)}/reject`, {
+        method: 'POST',
+        token: authToken,
+        body: JSON.stringify({ reason: cleanReason }),
+      });
+      const msg = `Pembayaran ${p.paymentNumber} ditolak. Status tagihan ${p.invoiceNumber} telah diperbarui.`;
+      await onRefresh();
+      setRejectOpen(false);
+      setRejectReason('');
+      setEditingPaymentId(null);
+      setFeedback({ type: 'success', text: msg });
+    } catch (err) {
+      loading.stop();
+      setRejectError(err instanceof Error ? err.message : 'Gagal menolak pembayaran.');
     } finally {
       setBusyId(null);
     }
@@ -1155,10 +1327,45 @@ export function PaymentSection({
     );
   }
 
-  // ── Render: TERIMA PEMBAYARAN -> DETAIL KWITANSI ───────────────────────────
+  // ── Render: TERIMA PEMBAYARAN -> DETAIL KWITANSI & VALIDASI ────────────────
   if (route.view === 'detail' && detailPayment) {
+    const detailStatus = getPaymentStatus(detailPayment);
+    const isPending = detailStatus === 'pending';
+    const isEditing = editingPaymentId === detailPayment.id;
+    const linkedInvoice = salesInvoices.find(
+      (inv) =>
+        inv.id === detailPayment.invoiceId ||
+        inv.invoiceNumber.toUpperCase() === detailPayment.invoiceNumber.toUpperCase(),
+    );
+    const invAmounts = linkedInvoice ? getInvoiceAmounts(linkedInvoice) : null;
+    const safeProofUrl =
+      detailPayment.proofUrl && isSafeMediaUrl(detailPayment.proofUrl)
+        ? detailPayment.proofUrl
+        : undefined;
+    const isPdfProof = safeProofUrl ? /\.pdf($|\?)/i.test(safeProofUrl) : false;
+
     return (
       <div className="space-y-5">
+        {feedback && (
+          <div
+            className={`no-print flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs ${
+              feedback.type === 'success'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300'
+                : 'border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300'
+            }`}
+          >
+            <span>{feedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="rounded p-0.5 hover:bg-black/5"
+              aria-label="Tutup notifikasi"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Top Receipt Header (Info Only) */}
         <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#E6E8EC] bg-white px-5 py-4 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-center gap-4 sm:gap-6">
@@ -1190,125 +1397,471 @@ export function PaymentSection({
             </div>
           </div>
 
-          <div className="text-left sm:text-right">
-            <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
-              Jenis Pembayaran
+          <div className="flex items-center gap-5 text-left sm:text-right">
+            <div>
+              <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
+                Status Validasi
+              </div>
+              <div
+                className={`mt-0.5 inline-flex items-center gap-1 text-xs font-bold ${PAYMENT_RECORD_STATUS_COLORS[detailStatus]}`}
+              >
+                {detailStatus === 'approved' ? (
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                ) : detailStatus === 'rejected' ? (
+                  <XCircle className="h-3.5 w-3.5" />
+                ) : (
+                  <Clock className="h-3.5 w-3.5" />
+                )}
+                <span>{PAYMENT_RECORD_STATUS_LABELS[detailStatus]}</span>
+              </div>
             </div>
-            <div className="mt-0.5 text-xs font-bold text-[#1677FF]">
-              {SCHEME_LABELS[detailPayment.paymentType]}
+            <span className="hidden h-8 w-px bg-[#E6E8EC] sm:inline-block dark:bg-slate-800" />
+            <div>
+              <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
+                Jenis Pembayaran
+              </div>
+              <div className="mt-0.5 text-xs font-bold text-[#1677FF]">
+                {SCHEME_LABELS[detailPayment.paymentType]}
+              </div>
             </div>
           </div>
         </section>
 
-        <div className="grid grid-cols-1 gap-5 text-xs lg:grid-cols-12">
-          <section className="rounded-xl border border-[#E6E8EC] bg-white p-5 lg:col-span-7 dark:border-slate-800 dark:bg-slate-900">
-            <h3 className="border-b border-[#E6E8EC] pb-2.5 text-sm font-semibold text-[#1D2129] dark:border-slate-800 dark:text-white">
-              Informasi Pelanggan &amp; Referensi Faktur
-            </h3>
-            <div className="mt-4 grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
-              <div>
-                <div className="text-[11px] text-slate-400">Pelanggan</div>
-                <div className="mt-0.5 font-semibold text-[#1D2129] dark:text-white">
-                  {detailPayment.customerCode ? `${detailPayment.customerCode} · ` : ''}
-                  {detailPayment.customerName}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-400">No Invoice / SO</div>
-                <div className="font-mono-tabular mt-0.5 font-semibold text-[#1677FF]">
-                  {detailPayment.invoiceNumber} · {detailPayment.soNumber}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-400">Email &amp; WhatsApp</div>
-                <div className="mt-0.5 text-slate-600 dark:text-slate-300">
-                  {detailPayment.customerEmail} · +{detailPayment.customerPhone}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-400">Diterima Oleh</div>
-                <div className="mt-0.5 font-medium text-slate-700 dark:text-slate-200">
-                  {detailPayment.receivedBy}
-                </div>
-              </div>
-              <div className="sm:col-span-2">
-                <div className="text-[11px] text-slate-400">Catatan Pembayaran</div>
-                <div className="mt-0.5 leading-relaxed text-slate-600 dark:text-slate-300">
-                  {detailPayment.notes || 'Tidak ada catatan tambahan.'}
-                </div>
-              </div>
-            </div>
-          </section>
+        {isPending && (
+          <div className="no-print rounded-xl border border-amber-200 bg-amber-50 px-5 py-3 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300">
+            Pembayaran ini berstatus <strong>Pending</strong> dan belum masuk ke saldo kas atau laporan keuangan. Periksa kesesuaian nominal pada bukti transfer; klik <strong>Edit</strong> bila perlu koreksi, lalu klik <strong>Approval / Setujui</strong>.
+          </div>
+        )}
 
-          <section className="rounded-xl border border-[#E6E8EC] bg-white p-5 text-xs lg:col-span-5 dark:border-slate-800 dark:bg-slate-900">
+        {detailStatus === 'rejected' && detailPayment.rejectionReason && (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-5 py-3 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
+            <strong>Alasan Penolakan:</strong> {detailPayment.rejectionReason}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-5 text-xs lg:grid-cols-12">
+          <div className="space-y-5 lg:col-span-7">
+            <section className="rounded-xl border border-[#E6E8EC] bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+              <h3 className="border-b border-[#E6E8EC] pb-2.5 text-sm font-semibold text-[#1D2129] dark:border-slate-800 dark:text-white">
+                Informasi Pelanggan &amp; Referensi Faktur
+              </h3>
+              <div className="mt-4 grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
+                <div>
+                  <div className="text-[11px] text-slate-400">Pelanggan</div>
+                  <div className="mt-0.5 font-semibold text-[#1D2129] dark:text-white">
+                    {detailPayment.customerCode ? `${detailPayment.customerCode} · ` : ''}
+                    {detailPayment.customerName}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-400">No Invoice / SO</div>
+                  <div className="font-mono-tabular mt-0.5 font-semibold text-[#1677FF]">
+                    {detailPayment.invoiceNumber} · {detailPayment.soNumber}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-400">Email &amp; WhatsApp</div>
+                  <div className="mt-0.5 text-slate-600 dark:text-slate-300">
+                    {detailPayment.customerEmail} · +{detailPayment.customerPhone}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-slate-400">
+                    {isPending ? 'Diajukan Oleh' : 'Diterima / Disetujui Oleh'}
+                  </div>
+                  <div className="mt-0.5 font-medium text-slate-700 dark:text-slate-200">
+                    {detailPayment.approvedBy || detailPayment.submittedBy || detailPayment.receivedBy}
+                  </div>
+                </div>
+                <div className="sm:col-span-2">
+                  <div className="text-[11px] text-slate-400">Catatan Pembayaran</div>
+                  <div className="mt-0.5 leading-relaxed text-slate-600 dark:text-slate-300">
+                    {detailPayment.notes || 'Tidak ada catatan tambahan.'}
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Inline Edit Form for Pending Payment */}
+            {isEditing && isPending && canValidatePayment && (
+              <form
+                onSubmit={(e) => void handleSaveEditPayment(e, detailPayment)}
+                className="no-print space-y-4 rounded-xl border border-[#1677FF]/40 bg-[#F8FBFF] p-5 dark:border-blue-800/60 dark:bg-blue-950/20"
+              >
+                <div className="flex items-center justify-between border-b border-[#E6E8EC] pb-2.5 dark:border-slate-700">
+                  <h3 className="text-sm font-semibold text-[#1D2129] dark:text-white">
+                    Koreksi Data Pembayaran Pending
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setEditingPaymentId(null)}
+                    className="rounded p-1 text-slate-400 hover:bg-black/5 hover:text-slate-600"
+                    aria-label="Tutup form edit"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {editError && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                    {editError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                      Nominal Transfer Valid (Rp)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={invAmounts?.remaining || undefined}
+                      value={editAmount || ''}
+                      onChange={(e) => setEditAmount(Math.max(0, Number(e.target.value) || 0))}
+                      className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs font-semibold focus:border-[#1677FF] focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                      Tanggal Bayar
+                    </label>
+                    <input
+                      type="date"
+                      value={editDate}
+                      onChange={(e) => setEditDate(e.target.value)}
+                      className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs focus:border-[#1677FF] focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                      Jenis Pembayaran
+                    </label>
+                    <select
+                      value={editType}
+                      onChange={(e) => setEditType(e.target.value as PaymentSchemeType)}
+                      className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs focus:border-[#1677FF] focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                    >
+                      <option value="lunas">Pelunasan (Lunas)</option>
+                      <option value="dp">DP (Uang Muka)</option>
+                      <option value="cicil">Cicilan</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                      Metode Bayar (Kas &amp; Bank)
+                    </label>
+                    <select
+                      value={editMethod}
+                      onChange={(e) => setEditMethod(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs focus:border-[#1677FF] focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                    >
+                      {!filterMethodOptions.includes(editMethod) && editMethod && (
+                        <option value={editMethod}>{editMethod}</option>
+                      )}
+                      {filterMethodOptions.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                      Catatan Validasi / Referensi Mutasi
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={editNotes}
+                      onChange={(e) => setEditNotes(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs focus:border-[#1677FF] focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingPaymentId(null)}
+                    className="rounded-lg border border-[#E6E8EC] bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-[#F5F6F8] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={editSaving}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1677FF] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0958D9] disabled:opacity-60"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>{editSaving ? 'Menyimpan...' : 'Simpan Koreksi'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Inline Reject Form */}
+            {rejectOpen && isPending && canValidatePayment && (
+              <div className="no-print space-y-3 rounded-xl border border-red-200 bg-red-50/70 p-5 dark:border-red-900/60 dark:bg-red-950/25">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-red-700 dark:text-red-300">
+                    Tolak Bukti Pembayaran
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRejectOpen(false);
+                      setRejectError('');
+                    }}
+                    className="rounded p-1 text-red-400 hover:bg-black/5"
+                    aria-label="Tutup form tolak"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                {rejectError && (
+                  <p className="text-xs font-medium text-red-600 dark:text-red-300">
+                    {rejectError}
+                  </p>
+                )}
+                <textarea
+                  rows={2}
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  placeholder="Contoh: Nominal pada bukti transfer Rp 150.000 tidak sesuai atau gambar buram."
+                  className="w-full rounded-lg border border-red-200 bg-white px-3 py-2 text-xs focus:border-red-400 focus:outline-none dark:border-red-800 dark:bg-slate-900"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRejectOpen(false);
+                      setRejectError('');
+                    }}
+                    className="rounded-lg border border-[#E6E8EC] bg-white px-3 py-1.5 text-xs font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyId === detailPayment.id}
+                    onClick={() => void handleRejectPayment(detailPayment)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    <span>Konfirmasi Tolak</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Bukti Bayar Preview */}
+            <section className="rounded-xl border border-[#E6E8EC] bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex items-center justify-between border-b border-[#E6E8EC] pb-2.5 dark:border-slate-800">
+                <h3 className="text-sm font-semibold text-[#1D2129] dark:text-white">
+                  Bukti Pembayaran Pelanggan
+                </h3>
+                {safeProofUrl && (
+                  <a
+                    href={safeProofUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1677FF] hover:underline"
+                  >
+                    <span>Buka File Asli</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+              <div className="mt-4">
+                {!safeProofUrl ? (
+                  <div className="rounded-lg border border-dashed border-[#E6E8EC] p-6 text-center text-xs text-slate-400 dark:border-slate-700">
+                    Tidak ada lampiran bukti transfer (pencatatan manual oleh admin).
+                  </div>
+                ) : isPdfProof ? (
+                  <div className="flex items-center justify-between rounded-lg border border-[#E6E8EC] bg-[#FAFAFB] p-4 dark:border-slate-700 dark:bg-slate-800/50">
+                    <span className="font-medium text-slate-700 dark:text-slate-200">
+                      Lampiran Bukti Pembayaran (PDF)
+                    </span>
+                    <a
+                      href={safeProofUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#1677FF] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0958D9]"
+                    >
+                      <span>Lihat PDF</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                ) : (
+                  <a href={safeProofUrl} target="_blank" rel="noreferrer" className="block">
+                    <img
+                      src={safeProofUrl}
+                      alt={`Bukti bayar ${detailPayment.paymentNumber}`}
+                      className="max-h-96 w-full rounded-lg border border-[#E6E8EC] bg-[#FAFAFB] object-contain dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </a>
+                )}
+              </div>
+            </section>
+          </div>
+
+          <section className="h-fit rounded-xl border border-[#E6E8EC] bg-white p-5 text-xs lg:col-span-5 dark:border-slate-800 dark:bg-slate-900">
             <h3 className="border-b border-[#E6E8EC] pb-2.5 text-sm font-semibold text-[#1D2129] dark:border-slate-800 dark:text-white">
-              Rincian Nominal Kwitansi
+              Rincian Nominal &amp; Pembanding Tagihan
             </h3>
             <div className="mt-3.5 space-y-2.5">
+              {linkedInvoice && invAmounts && (
+                <>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Total Tagihan Invoice</span>
+                    <span className="font-mono-tabular font-semibold">
+                      {formatRupiah(linkedInvoice.totalAmount)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Sudah Disetujui Sebelumnya</span>
+                    <span className="font-mono-tabular font-medium text-[#52C41A]">
+                      {formatRupiah(invAmounts.paid)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Sisa Tagihan Saat Ini</span>
+                    <span className="font-mono-tabular font-semibold text-[#FAAD14]">
+                      {formatRupiah(invAmounts.remaining)}
+                    </span>
+                  </div>
+                  <div className="border-t border-dashed border-[#E6E8EC] pt-2.5 dark:border-slate-700" />
+                </>
+              )}
               <div className="flex items-center justify-between">
-                <span className="text-slate-500">Terbayar Sebelumnya</span>
-                <span className="font-mono-tabular font-medium">
-                  {formatRupiah(detailPayment.previousPaidAmount)}
+                <span className="text-slate-500">
+                  {isPending ? 'Nominal Klaim Transfer' : 'Nominal Diterima Ini'}
                 </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500">Nominal Diterima Ini</span>
-                <span className="font-mono-tabular font-bold text-[#52C41A]">
+                <span
+                  className={`font-mono-tabular text-base font-bold ${
+                    isPending
+                      ? 'text-[#FAAD14]'
+                      : detailStatus === 'rejected'
+                      ? 'text-[#FF4D4F] line-through'
+                      : 'text-[#52C41A]'
+                  }`}
+                >
                   {formatRupiah(detailPayment.amount)}
                 </span>
               </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-500">Total Akumulasi Terbayar</span>
-                <span className="font-mono-tabular font-medium">
-                  {formatRupiah(detailPayment.totalPaidAfter)}
-                </span>
-              </div>
-              <div className="border-t border-[#E6E8EC] pt-3 dark:border-slate-800">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[#1D2129] dark:text-white">
-                    Sisa Tagihan Faktur
-                  </span>
-                  <span
-                    className={`font-mono-tabular text-lg font-bold ${
-                      detailPayment.remainingAfter === 0 ? 'text-[#52C41A]' : 'text-[#FAAD14]'
-                    }`}
-                  >
-                    {detailPayment.remainingAfter === 0
-                      ? 'LUNAS'
-                      : formatRupiah(detailPayment.remainingAfter)}
-                  </span>
+              {!isPending && (
+                <>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Total Akumulasi Terbayar</span>
+                    <span className="font-mono-tabular font-medium">
+                      {formatRupiah(detailPayment.totalPaidAfter)}
+                    </span>
+                  </div>
+                  <div className="border-t border-[#E6E8EC] pt-3 dark:border-slate-800">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-[#1D2129] dark:text-white">
+                        Sisa Tagihan Faktur
+                      </span>
+                      <span
+                        className={`font-mono-tabular text-lg font-bold ${
+                          detailPayment.remainingAfter === 0 ? 'text-[#52C41A]' : 'text-[#FAAD14]'
+                        }`}
+                      >
+                        {detailPayment.remainingAfter === 0
+                          ? 'LUNAS'
+                          : formatRupiah(detailPayment.remainingAfter)}
+                      </span>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {isPending && canValidatePayment && (
+                <div className="no-print border-t border-[#E6E8EC] pt-3 dark:border-slate-800">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={approveSendWa}
+                      onChange={(e) => setApproveSendWa(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-[#1677FF] focus:ring-[#1677FF]"
+                    />
+                    <span>Kirim konfirmasi pembayaran via WhatsApp saat Approval</span>
+                  </label>
                 </div>
-              </div>
+              )}
             </div>
           </section>
         </div>
 
         {/* Bottom Action Bar */}
-        <section className="no-print flex flex-wrap items-center justify-end gap-2.5 rounded-xl border border-[#E6E8EC] bg-white px-5 py-4 dark:border-slate-800 dark:bg-slate-900">
-          <button
-            type="button"
-            onClick={() => onNavigateRoute({ view: 'list' })}
-            className="rounded-lg border border-[#E6E8EC] bg-white px-4 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-[#F5F6F8] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            Batal
-          </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E8EC] bg-white px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-[#F5F6F8] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            <Printer className="h-3.5 w-3.5" />
-            <span>Cetak Kwitansi</span>
-          </button>
-          <button
-            type="button"
-            disabled={busyId === detailPayment.id}
-            onClick={() => handleDeletePayment(detailPayment)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-4 py-2 text-xs font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-60 dark:border-red-900/60 dark:bg-slate-900 dark:hover:bg-red-950/30"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span>Batalkan Penerimaan</span>
-          </button>
+        <section className="no-print flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#E6E8EC] bg-white px-5 py-4 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigateRoute({ view: 'list' })}
+              className="rounded-lg border border-[#E6E8EC] bg-white px-4 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-[#F5F6F8] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              Kembali
+            </button>
+            {!isPending && (
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E8EC] bg-white px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-[#F5F6F8] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                <span>Cetak Kwitansi</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {isPending && canValidatePayment && !isEditing && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => startEditPayment(detailPayment)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E8EC] bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-[#1677FF] hover:text-[#1677FF] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>Edit</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busyId === detailPayment.id}
+                  onClick={() => {
+                    setRejectOpen(true);
+                    setRejectError('');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-4 py-2 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 disabled:opacity-60 dark:border-red-900/60 dark:bg-slate-900 dark:hover:bg-red-950/30"
+                >
+                  <XCircle className="h-3.5 w-3.5" />
+                  <span>Tolak</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busyId === detailPayment.id}
+                  onClick={() => void handleApprovePayment(detailPayment)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#52C41A] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#389E0D] disabled:opacity-60"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>Approval / Setujui</span>
+                </button>
+              </>
+            )}
+
+            {!isEditing && (
+              <button
+                type="button"
+                disabled={busyId === detailPayment.id}
+                onClick={() => handleDeletePayment(detailPayment)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-4 py-2 text-xs font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-60 dark:border-red-900/60 dark:bg-slate-900 dark:hover:bg-red-950/30"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{isPending ? 'Hapus' : 'Batalkan Penerimaan'}</span>
+              </button>
+            )}
+          </div>
         </section>
       </div>
     );
@@ -1329,6 +1882,19 @@ export function PaymentSection({
         onPageSizeChange={setPayPageSize}
         filters={
           <>
+            <select
+              value={payStatusFilter}
+              onChange={(e) =>
+                setPayStatusFilter(e.target.value as 'all' | InvoicePaymentStatus)
+              }
+              className="rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs font-medium dark:border-slate-700 dark:bg-slate-800"
+            >
+              <option value="all">Semua Status</option>
+              <option value="pending">Pending ({pendingPaymentsCount})</option>
+              <option value="approved">Disetujui</option>
+              <option value="rejected">Ditolak</option>
+            </select>
+
             <select
               value={payTypeFilter}
               onChange={(e) => setPayTypeFilter(e.target.value as 'all' | PaymentSchemeType)}
@@ -1357,21 +1923,39 @@ export function PaymentSection({
       />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={() => {
-            setFeedback(null);
-            onNavigateRoute({ view: 'create' });
-          }}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#1677FF] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#0958D9] whitespace-nowrap"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>Terima Pembayaran</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setFeedback(null);
+              onNavigateRoute({ view: 'create' });
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1677FF] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#0958D9] whitespace-nowrap"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Terima Pembayaran</span>
+          </button>
+          {pendingPaymentsCount > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                setPayStatusFilter((prev) => (prev === 'pending' ? 'all' : 'pending'))
+              }
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                payStatusFilter === 'pending'
+                  ? 'border-[#FAAD14] bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+                  : 'border-amber-200 bg-white text-[#FAAD14] hover:bg-amber-50 dark:border-amber-900/60 dark:bg-slate-900'
+              }`}
+            >
+              <Clock className="h-3.5 w-3.5" />
+              <span>{pendingPaymentsCount} Menunggu Validasi</span>
+            </button>
+          )}
+        </div>
 
         <div className="font-mono-tabular text-xs text-slate-500 dark:text-slate-400">
           Menampilkan {displayedPayments.length} dari {filteredPayments.length} transaksi ·{' '}
-          {outstandingInvoices.length} faktur menunggak · Total Masuk{' '}
+          {outstandingInvoices.length} faktur menunggak · Total Disetujui{' '}
           <span className="font-semibold text-[#52C41A]">
             {formatRupiah(totalReceivedFiltered)}
           </span>
@@ -1422,14 +2006,16 @@ export function PaymentSection({
                   <th className="px-4 py-3 font-medium">Pelanggan</th>
                   <th className="px-4 py-3 font-medium">Jenis</th>
                   <th className="px-4 py-3 font-medium">Metode</th>
-                  <th className="px-4 py-3 text-right font-medium">Nominal Masuk</th>
+                  <th className="px-4 py-3 text-right font-medium">Nominal</th>
                   <th className="px-4 py-3 text-right font-medium">Sisa Tagihan</th>
+                  <th className="px-4 py-3 font-medium">Status</th>
                   <th className="px-5 py-3 text-right font-medium">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E6E8EC] dark:divide-slate-800">
                 {displayedPayments.map((p) => {
                   const isConfirmingDelete = confirmDeleteId === p.id;
+                  const rowStatus = getPaymentStatus(p);
                   return (
                     <tr key={p.id} className="hover:bg-[#FAFAFB] dark:hover:bg-slate-800/30">
                       <td className="px-5 py-3 whitespace-nowrap">
@@ -1440,6 +2026,9 @@ export function PaymentSection({
                         >
                           {p.paymentNumber}
                         </button>
+                        {p.proofUrl && (
+                          <div className="text-[10px] text-slate-400">Ada bukti bayar</div>
+                        )}
                       </td>
                       <td className="font-mono-tabular px-4 py-3 whitespace-nowrap text-slate-600 dark:text-slate-300">
                         {formatDateShort(p.paymentDate)}
@@ -1465,17 +2054,34 @@ export function PaymentSection({
                       <td className="px-4 py-3 whitespace-nowrap text-slate-600 dark:text-slate-300">
                         {p.paymentMethod}
                       </td>
-                      <td className="font-mono-tabular px-4 py-3 text-right font-semibold whitespace-nowrap text-[#52C41A]">
+                      <td
+                        className={`font-mono-tabular px-4 py-3 text-right font-semibold whitespace-nowrap ${
+                          rowStatus === 'pending'
+                            ? 'text-[#FAAD14]'
+                            : rowStatus === 'rejected'
+                            ? 'text-[#FF4D4F] line-through'
+                            : 'text-[#52C41A]'
+                        }`}
+                      >
                         {formatRupiah(p.amount)}
                       </td>
                       <td className="font-mono-tabular px-4 py-3 text-right whitespace-nowrap">
-                        {p.remainingAfter === 0 ? (
+                        {rowStatus !== 'approved' ? (
+                          <span className="text-slate-400">-</span>
+                        ) : p.remainingAfter === 0 ? (
                           <span className="font-semibold text-[#52C41A]">Lunas</span>
                         ) : (
                           <span className="font-semibold text-[#FAAD14]">
                             {formatRupiah(p.remainingAfter)}
                           </span>
                         )}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span
+                          className={`font-semibold ${PAYMENT_RECORD_STATUS_COLORS[rowStatus]}`}
+                        >
+                          {PAYMENT_RECORD_STATUS_LABELS[rowStatus]}
+                        </span>
                       </td>
                       <td className="px-5 py-3 text-right whitespace-nowrap">
                         {isConfirmingDelete ? (
@@ -1507,17 +2113,33 @@ export function PaymentSection({
                               onClick={() =>
                                 onNavigateRoute({ view: 'detail', paymentId: p.id })
                               }
-                              title="Lihat kwitansi pembayaran"
-                              aria-label="Lihat kwitansi pembayaran"
+                              title={
+                                rowStatus === 'pending'
+                                  ? 'Validasi, edit & approval'
+                                  : 'Lihat kwitansi pembayaran'
+                              }
+                              aria-label={
+                                rowStatus === 'pending'
+                                  ? 'Validasi, edit & approval'
+                                  : 'Lihat kwitansi pembayaran'
+                              }
                               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-[#F0F7FF] hover:text-[#1677FF] dark:text-slate-400 dark:hover:bg-slate-800"
                             >
-                              <Eye className="h-3.5 w-3.5" />
+                              {rowStatus === 'pending' ? (
+                                <Pencil className="h-3.5 w-3.5 text-[#FAAD14]" />
+                              ) : (
+                                <Eye className="h-3.5 w-3.5" />
+                              )}
                             </button>
                             <button
                               type="button"
                               onClick={() => void handleDeletePayment(p)}
-                              title="Batalkan penerimaan"
-                              aria-label="Batalkan penerimaan"
+                              title={
+                                rowStatus === 'pending' ? 'Hapus pengajuan' : 'Batalkan penerimaan'
+                              }
+                              aria-label={
+                                rowStatus === 'pending' ? 'Hapus pengajuan' : 'Batalkan penerimaan'
+                              }
                               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30"
                             >
                               <Trash2 className="h-3.5 w-3.5" />

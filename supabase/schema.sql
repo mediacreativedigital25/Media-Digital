@@ -309,10 +309,24 @@ create table if not exists mcd_invoice_payments (
   remaining_after numeric not null default 0,
   notes text not null default '',
   received_by text not null default '',
+  status text not null default 'approved',
+  proof_url text,
+  submitted_by text,
+  approved_by text,
+  approved_at timestamptz,
+  rejection_reason text,
   created_at timestamptz not null default now()
 );
 
+alter table mcd_invoice_payments add column if not exists status text not null default 'approved';
+alter table mcd_invoice_payments add column if not exists proof_url text;
+alter table mcd_invoice_payments add column if not exists submitted_by text;
+alter table mcd_invoice_payments add column if not exists approved_by text;
+alter table mcd_invoice_payments add column if not exists approved_at timestamptz;
+alter table mcd_invoice_payments add column if not exists rejection_reason text;
+
 create index if not exists idx_mcd_invoice_payments_invoice on mcd_invoice_payments(invoice_id);
+create index if not exists idx_mcd_invoice_payments_status on mcd_invoice_payments(status);
 create index if not exists idx_mcd_invoice_payments_date on mcd_invoice_payments(payment_date desc);
 
 -- ----------------------------------------------------------------------------

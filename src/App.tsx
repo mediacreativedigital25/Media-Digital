@@ -16,6 +16,7 @@ import { OverviewAndFinance } from './components/OverviewAndFinance.tsx';
 import { PartnerClientDashboard } from './components/PartnerClientDashboard.tsx';
 import { PartnerSalesReportSection } from './components/PartnerSalesReportSection.tsx';
 import { PaymentSection, type PaymentRouteState } from './components/PaymentSection.tsx';
+import { PublicPayPage } from './components/PublicPayPage.tsx';
 import {
   SalesInvoiceCrud,
   type SalesInvoiceRouteState,
@@ -53,7 +54,7 @@ import type {
 } from './types/domain.ts';
 
 interface NavHistoryState {
-  viewMode: 'storefront' | 'portal';
+  viewMode: 'storefront' | 'portal' | 'pay';
   activeSection: PortalSection;
   salesOrderRoute: SalesOrderRouteState;
   salesInvoiceRoute?: SalesInvoiceRouteState;
@@ -69,6 +70,11 @@ function getDefaultSectionForRole(_user: PublicUser): PortalSection {
 }
 
 function buildNavPath(state: NavHistoryState): string {
+  if (state.viewMode === 'pay') {
+    return state.publicInvoiceNumber
+      ? `/pay/${encodeURIComponent(state.publicInvoiceNumber)}`
+      : '/pay';
+  }
   if (state.viewMode === 'storefront') {
     return state.publicInvoiceNumber
       ? `/pay/${encodeURIComponent(state.publicInvoiceNumber)}`
@@ -240,20 +246,24 @@ const VALID_PORTAL_SECTIONS = new Set<PortalSection>([
 function parseNavFromPath(pathname: string): NavHistoryState {
   const cleaned = pathname.replace(/^\/+/, '');
   const topParts = cleaned.split('/').filter(Boolean);
-  if ((topParts[0] === 'pay' || topParts[0] === 'invoice') && topParts[1]) {
-    let decodedInvoice = topParts.slice(1).join('/');
-    try {
-      decodedInvoice = decodeURIComponent(decodedInvoice);
-    } catch {
-      // keep raw segment if malformed encoding
+  if (topParts[0] === 'pay' || topParts[0] === 'cek-tagihan' || topParts[0] === 'invoice') {
+    let decodedInvoice: string | undefined;
+    if (topParts[1]) {
+      decodedInvoice = topParts.slice(1).join('/');
+      try {
+        decodedInvoice = decodeURIComponent(decodedInvoice);
+      } catch {
+        // keep raw segment if malformed encoding
+      }
+      decodedInvoice = decodedInvoice.trim() || undefined;
     }
     return {
-      viewMode: 'storefront',
+      viewMode: 'pay',
       activeSection: 'overview',
       salesOrderRoute: { view: 'list' },
       salesInvoiceRoute: { view: 'list' },
       paymentRoute: { view: 'list' },
-      publicInvoiceNumber: decodedInvoice.trim() || undefined,
+      publicInvoiceNumber: decodedInvoice,
     };
   }
   if (!cleaned || !cleaned.startsWith('portal/')) {
@@ -548,7 +558,7 @@ function parseNavFromPath(pathname: string): NavHistoryState {
 }
 
 export default function App() {
-  const [viewMode, setViewMode] = useState<'storefront' | 'portal'>('storefront');
+  const [viewMode, setViewMode] = useState<'storefront' | 'portal' | 'pay'>('storefront');
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [isDark, setIsDark] = useState(false);
@@ -643,7 +653,9 @@ export default function App() {
       expenseRoute: resolvedExpenseRoute,
       salesByLineRoute: resolvedSalesByLineRoute,
       publicInvoiceNumber:
-        next.viewMode === 'storefront' ? next.publicInvoiceNumber?.trim() || undefined : undefined,
+        next.viewMode === 'storefront' || next.viewMode === 'pay'
+          ? next.publicInvoiceNumber?.trim() || undefined
+          : undefined,
     };
     setViewMode(normalizedNext.viewMode);
     setActiveSection(normalizedNext.activeSection);
@@ -667,7 +679,7 @@ export default function App() {
   useEffect(() => {
     const initialCandidate = parseNavFromPath(window.location.pathname);
     const initial: NavHistoryState =
-      initialCandidate.viewMode === 'portal'
+      initialCandidate.viewMode === 'portal' || initialCandidate.viewMode === 'pay'
         ? initialCandidate
         : {
             viewMode: 'storefront',
@@ -722,7 +734,9 @@ export default function App() {
       setExpenseRoute(candidate.expenseRoute ?? { view: 'list' });
       setSalesByLineRoute(candidate.salesByLineRoute ?? { view: 'report' });
       setPublicInvoiceNumber(
-        candidate.viewMode === 'storefront' ? candidate.publicInvoiceNumber : undefined,
+        candidate.viewMode === 'storefront' || candidate.viewMode === 'pay'
+          ? candidate.publicInvoiceNumber
+          : undefined,
       );
     };
 
@@ -1016,6 +1030,59 @@ export default function App() {
     salesByLineRoute,
   ]);
 
+  if (viewMode === 'pay') {
+    return (
+      <>
+        <PublicPayPage
+          initialInvoiceNumber={publicInvoiceNumber}
+          paymentMethods={publicPaymentMethods.filter((m) => m.isActive && m.showInCatalog)}
+          currentUser={currentUser}
+          authToken={authToken}
+          isDark={isDark}
+          onToggleTheme={() => setIsDark((prev) => !prev)}
+          onBackHome={() =>
+            navigateApp(
+              {
+                viewMode: 'storefront',
+                activeSection: 'overview',
+                salesOrderRoute: { view: 'list' },
+                salesInvoiceRoute: { view: 'list' },
+                paymentRoute: { view: 'list' },
+              },
+              false,
+            )
+          }
+          onOpenLogin={() => setAuthModalOpen(true)}
+          onEnterPortal={() => {
+            if (currentUser) {
+              navigateToSection(getDefaultSectionForRole(currentUser));
+            } else {
+              setAuthModalOpen(true);
+            }
+          }}
+          onInvoiceChange={(invNo) =>
+            navigateApp(
+              {
+                viewMode: 'pay',
+                activeSection: 'overview',
+                salesOrderRoute: { view: 'list' },
+                salesInvoiceRoute: { view: 'list' },
+                paymentRoute: { view: 'list' },
+                publicInvoiceNumber: invNo,
+              },
+              true,
+            )
+          }
+        />
+        <AuthModal
+          isOpen={authModalOpen}
+          onClose={() => setAuthModalOpen(false)}
+          onAuthenticated={handleAuthenticated}
+        />
+      </>
+    );
+  }
+
   if (viewMode === 'storefront' || !currentUser || !authToken) {
     return (
       <>
@@ -1040,10 +1107,23 @@ export default function App() {
           onOpenSetting={() => setSettingsOpen(true)}
           onLogout={handleLogout}
           initialInvoiceNumber={publicInvoiceNumber}
+          onOpenPayPage={(invNo) =>
+            navigateApp(
+              {
+                viewMode: 'pay',
+                activeSection: 'overview',
+                salesOrderRoute: { view: 'list' },
+                salesInvoiceRoute: { view: 'list' },
+                paymentRoute: { view: 'list' },
+                publicInvoiceNumber: invNo,
+              },
+              false,
+            )
+          }
           onPublicInvoiceChange={(invNo) =>
             navigateApp(
               {
-                viewMode: 'storefront',
+                viewMode: invNo ? 'pay' : 'storefront',
                 activeSection: 'overview',
                 salesOrderRoute: { view: 'list' },
                 salesInvoiceRoute: { view: 'list' },

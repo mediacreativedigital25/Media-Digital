@@ -4972,12 +4972,204 @@ class StoreRepository {
     await this.persist();
   }
 
+  private isApprovedPayment(p: InvoicePaymentRecord): boolean {
+    return (p.status ?? 'approved') === 'approved';
+  }
+
+  private recalculateInvoicePaymentState(inv: SalesInvoice): void {
+    const allForInv = (this.state.invoicePayments || []).filter((p) => p.invoiceId === inv.id);
+    const approved = allForInv.filter((p) => this.isApprovedPayment(p));
+    const hasPending = allForInv.some((p) => p.status === 'pending');
+
+    const recalculatedPaid = approved.reduce((s, r) => s + r.amount, 0);
+    inv.paidAmount = recalculatedPaid;
+    inv.remainingAmount = Math.max(0, inv.totalAmount - recalculatedPaid);
+    inv.updatedAt = new Date().toISOString();
+
+    if (inv.paymentStatus === 'void' || inv.paymentStatus === 'refunded') {
+      return;
+    }
+
+    if (inv.remainingAmount === 0 && recalculatedPaid > 0) {
+      inv.paymentStatus = 'paid';
+    } else if (hasPending) {
+      inv.paymentStatus = 'submitted';
+      inv.paidAt = undefined;
+    } else if (recalculatedPaid === 0) {
+      inv.paymentStatus = 'unpaid';
+      inv.paidAt = undefined;
+    } else {
+      const hasDp = approved.some((r) => r.paymentType === 'dp');
+      const latestType = approved[0]?.paymentType;
+      inv.paymentStatus =
+        latestType === 'dp' || (hasDp && approved.length === 1) ? 'dp' : 'cicil';
+      inv.paidAt = undefined;
+    }
+
+    if (inv.linkedOrderId) {
+      const ord = this.state.orders.find((o) => o.id === inv.linkedOrderId);
+      if (ord && inv.paymentStatus !== 'paid') {
+        ord.paymentStatus = inv.paymentStatus;
+        ord.paidAt = undefined;
+        if (ord.orderStatus === 'diproses') {
+          ord.orderStatus = 'menunggu_bayar';
+        }
+      }
+    }
+  }
+
   public async listInvoicePayments(): Promise<InvoicePaymentRecord[]> {
     await this.init();
     if (!Array.isArray(this.state.invoicePayments)) {
       this.state.invoicePayments = [];
     }
     return this.state.invoicePayments;
+  }
+
+  public async listPublicPaymentsForInvoice(invoiceNumber: string): Promise<
+    Array<{
+      id: string;
+      paymentNumber: string;
+      paymentDate: string;
+      paymentType: PaymentSchemeType;
+      paymentMethod: string;
+      amount: number;
+      status: 'pending' | 'approved' | 'rejected';
+      proofUrl?: string;
+      notes: string;
+      rejectionReason?: string;
+      createdAt: string;
+      approvedAt?: string;
+    }>
+  > {
+    await this.init();
+    const target = invoiceNumber.trim().toLowerCase();
+    return (this.state.invoicePayments || [])
+      .filter((p) => p.invoiceNumber.trim().toLowerCase() === target)
+      .map((p) => ({
+        id: p.id,
+        paymentNumber: p.paymentNumber,
+        paymentDate: p.paymentDate,
+        paymentType: p.paymentType,
+        paymentMethod: p.paymentMethod,
+        amount: p.amount,
+        status: p.status ?? 'approved',
+        proofUrl: p.proofUrl,
+        notes: p.notes,
+        rejectionReason: p.rejectionReason,
+        createdAt: p.createdAt,
+        approvedAt: p.approvedAt,
+      }));
+  }
+
+  public async submitPendingInvoicePayment(input: {
+    invoiceNumber: string;
+    paymentDate?: string;
+    paymentType?: PaymentSchemeType;
+    paymentMethod: string;
+    amount?: number;
+    proofUrl: string;
+    notes?: string;
+    submittedBy: string;
+  }): Promise<{ payment: InvoicePaymentRecord; salesInvoice: SalesInvoice; order?: OrderRecord }> {
+    await this.init();
+    if (!Array.isArray(this.state.invoicePayments)) {
+      this.state.invoicePayments = [];
+    }
+    const targetInv = input.invoiceNumber.trim().toLowerCase();
+    const inv = (this.state.salesInvoices || []).find(
+      (i) => i.invoiceNumber.trim().toLowerCase() === targetInv,
+    );
+    if (!inv) {
+      throw new Error('Faktur & Invoice tidak ditemukan.');
+    }
+    if (
+      inv.paymentStatus === 'paid' ||
+      inv.paymentStatus === 'refunded' ||
+      inv.paymentStatus === 'void'
+    ) {
+      throw new Error(`Faktur ${inv.invoiceNumber} sudah berstatus Lunas, Void, atau tidak aktif.`);
+    }
+
+    const approvedPaid = this.state.invoicePayments
+      .filter((p) => p.invoiceId === inv.id && this.isApprovedPayment(p))
+      .reduce((s, r) => s + r.amount, 0);
+    const currentRemaining = Math.max(0, inv.totalAmount - approvedPaid);
+    if (currentRemaining <= 0) {
+      throw new Error(`Faktur ${inv.invoiceNumber} tidak memiliki sisa tagihan.`);
+    }
+
+    const rawAmount = Math.round(Number(input.amount) || 0);
+    const amount = rawAmount > 0 ? rawAmount : currentRemaining;
+    if (amount > currentRemaining) {
+      throw new Error(
+        `Nominal pembayaran melebihi sisa tagihan (${currentRemaining.toLocaleString('id-ID')}).`,
+      );
+    }
+
+    const totalPaidAfter = approvedPaid + amount;
+    const remainingAfter = Math.max(0, inv.totalAmount - totalPaidAfter);
+    const resolvedPaymentType: PaymentSchemeType =
+      remainingAfter === 0 ? 'lunas' : input.paymentType === 'dp' ? 'dp' : 'cicil';
+
+    const now = new Date();
+    const todayDate = now.toISOString().slice(0, 10);
+    const payDate = input.paymentDate?.trim() || todayDate;
+    const parsedPayDate = new Date(`${payDate}T00:00:00Z`);
+    const safePayDate = Number.isNaN(parsedPayDate.getTime()) ? now : parsedPayDate;
+    const ym = `${safePayDate.getUTCFullYear()}${String(safePayDate.getUTCMonth() + 1).padStart(2, '0')}`;
+    const counter =
+      typeof this.state.paymentCounter === 'number' && this.state.paymentCounter >= 1
+        ? this.state.paymentCounter
+        : 1;
+    this.state.paymentCounter = counter + 1;
+    const paymentNumber = `PAY${ym}${String(counter).padStart(4, '0')}`;
+    const nowIso = now.toISOString();
+
+    const payment: InvoicePaymentRecord = {
+      id: `pay-${crypto.randomUUID().slice(0, 8)}`,
+      paymentNumber,
+      paymentDate: payDate,
+      invoiceId: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      soNumber: inv.soNumber,
+      customerCode: inv.customerCode,
+      customerName: inv.customerName,
+      customerEmail: inv.customerEmail,
+      customerPhone: inv.customerPhone,
+      businessLineName: inv.businessLineName,
+      paymentType: resolvedPaymentType,
+      paymentMethod: input.paymentMethod?.trim() || 'Transfer Bank',
+      amount,
+      previousPaidAmount: approvedPaid,
+      totalPaidAfter,
+      remainingAfter,
+      notes: (input.notes || '').trim(),
+      receivedBy: 'Menunggu Verifikasi',
+      status: 'pending',
+      proofUrl: input.proofUrl,
+      submittedBy: input.submittedBy.trim() || inv.customerName,
+      createdAt: nowIso,
+    };
+
+    this.state.invoicePayments.unshift(payment);
+    inv.paymentStatus = 'submitted';
+    inv.updatedAt = nowIso;
+
+    let linkedOrder: OrderRecord | undefined;
+    if (inv.linkedOrderId) {
+      const ord = this.state.orders.find((o) => o.id === inv.linkedOrderId);
+      if (ord) {
+        ord.paymentProofUrl = input.proofUrl;
+        if (ord.paymentStatus !== 'paid') {
+          ord.paymentStatus = 'submitted';
+        }
+        linkedOrder = ord;
+      }
+    }
+
+    await this.persist();
+    return { payment, salesInvoice: inv, order: linkedOrder };
   }
 
   public async recordInvoicePayment(input: {
@@ -5003,7 +5195,9 @@ class StoreRepository {
       throw new Error(`Faktur ${inv.invoiceNumber} sudah berstatus Lunas, Void, atau tidak aktif.`);
     }
 
-    const previousPaid = inv.paidAmount ?? 0;
+    const previousPaid = this.state.invoicePayments
+      .filter((p) => p.invoiceId === inv.id && this.isApprovedPayment(p))
+      .reduce((s, r) => s + r.amount, 0);
     const currentRemaining = Math.max(0, inv.totalAmount - previousPaid);
     if (currentRemaining <= 0) {
       throw new Error(`Faktur ${inv.invoiceNumber} tidak memiliki sisa tagihan.`);
@@ -5060,6 +5254,9 @@ class StoreRepository {
       remainingAfter,
       notes: (input.notes || '').trim(),
       receivedBy: input.actorUser.name,
+      status: 'approved',
+      approvedBy: input.actorUser.name,
+      approvedAt: nowIso,
       createdAt: nowIso,
     };
 
@@ -5090,6 +5287,163 @@ class StoreRepository {
     return { payment, salesInvoice: inv, order: updatedOrder };
   }
 
+  public async updatePendingInvoicePayment(
+    paymentId: string,
+    input: {
+      paymentDate?: string;
+      paymentType?: PaymentSchemeType;
+      paymentMethod?: string;
+      amount?: number;
+      notes?: string;
+      actorUser: PublicUser;
+    },
+  ): Promise<{ payment: InvoicePaymentRecord; salesInvoice: SalesInvoice }> {
+    await this.init();
+    const payment = (this.state.invoicePayments || []).find((p) => p.id === paymentId);
+    if (!payment) throw new Error('Data pembayaran tidak ditemukan.');
+    if ((payment.status ?? 'approved') !== 'pending') {
+      throw new Error('Hanya pembayaran berstatus Pending yang dapat diubah sebelum Approval.');
+    }
+
+    const inv = (this.state.salesInvoices || []).find((i) => i.id === payment.invoiceId);
+    if (!inv) throw new Error('Faktur & Invoice terkait tidak ditemukan.');
+
+    const approvedPaid = (this.state.invoicePayments || [])
+      .filter((p) => p.invoiceId === inv.id && p.id !== payment.id && this.isApprovedPayment(p))
+      .reduce((s, r) => s + r.amount, 0);
+    const currentRemaining = Math.max(0, inv.totalAmount - approvedPaid);
+
+    const nextAmount =
+      input.amount !== undefined ? Math.round(Number(input.amount) || 0) : payment.amount;
+    if (nextAmount <= 0) {
+      throw new Error('Nominal pembayaran harus lebih dari Rp 0.');
+    }
+    if (nextAmount > currentRemaining) {
+      throw new Error(
+        `Nominal pembayaran melebihi sisa tagihan (${currentRemaining.toLocaleString('id-ID')}).`,
+      );
+    }
+
+    const totalPaidAfter = approvedPaid + nextAmount;
+    const remainingAfter = Math.max(0, inv.totalAmount - totalPaidAfter);
+    const requestedType = input.paymentType ?? payment.paymentType;
+    payment.amount = nextAmount;
+    payment.previousPaidAmount = approvedPaid;
+    payment.totalPaidAfter = totalPaidAfter;
+    payment.remainingAfter = remainingAfter;
+    payment.paymentType =
+      remainingAfter === 0 ? 'lunas' : requestedType === 'dp' ? 'dp' : 'cicil';
+    if (input.paymentDate?.trim()) payment.paymentDate = input.paymentDate.trim();
+    if (input.paymentMethod?.trim()) payment.paymentMethod = input.paymentMethod.trim();
+    if (input.notes !== undefined) payment.notes = input.notes.trim();
+
+    await this.persist();
+    return { payment, salesInvoice: inv };
+  }
+
+  public async approveInvoicePayment(
+    paymentId: string,
+    actorUser: PublicUser,
+  ): Promise<{ payment: InvoicePaymentRecord; salesInvoice: SalesInvoice; order?: OrderRecord }> {
+    await this.init();
+    const payment = (this.state.invoicePayments || []).find((p) => p.id === paymentId);
+    if (!payment) throw new Error('Data pembayaran tidak ditemukan.');
+    if ((payment.status ?? 'approved') !== 'pending') {
+      throw new Error('Hanya pembayaran berstatus Pending yang dapat disetujui.');
+    }
+
+    const inv = (this.state.salesInvoices || []).find((i) => i.id === payment.invoiceId);
+    if (!inv) throw new Error('Faktur & Invoice terkait tidak ditemukan.');
+    if (inv.paymentStatus === 'void' || inv.paymentStatus === 'refunded') {
+      throw new Error(`Faktur ${inv.invoiceNumber} sudah berstatus Void/Refund.`);
+    }
+
+    const approvedPaid = (this.state.invoicePayments || [])
+      .filter((p) => p.invoiceId === inv.id && p.id !== payment.id && this.isApprovedPayment(p))
+      .reduce((s, r) => s + r.amount, 0);
+    const currentRemaining = Math.max(0, inv.totalAmount - approvedPaid);
+    if (currentRemaining <= 0) {
+      throw new Error(`Faktur ${inv.invoiceNumber} sudah lunas.`);
+    }
+    if (payment.amount > currentRemaining) {
+      throw new Error(
+        `Nominal (${payment.amount.toLocaleString('id-ID')}) melebihi sisa tagihan (${currentRemaining.toLocaleString('id-ID')}). Silakan Edit nominal terlebih dahulu sebelum Approval.`,
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const totalPaidAfter = approvedPaid + payment.amount;
+    const remainingAfter = Math.max(0, inv.totalAmount - totalPaidAfter);
+    payment.status = 'approved';
+    payment.previousPaidAmount = approvedPaid;
+    payment.totalPaidAfter = totalPaidAfter;
+    payment.remainingAfter = remainingAfter;
+    payment.paymentType =
+      remainingAfter === 0 ? 'lunas' : payment.paymentType === 'dp' ? 'dp' : 'cicil';
+    payment.receivedBy = actorUser.name;
+    payment.approvedBy = actorUser.name;
+    payment.approvedAt = nowIso;
+    payment.rejectionReason = undefined;
+
+    inv.paidAmount = totalPaidAfter;
+    inv.remainingAmount = remainingAfter;
+    inv.updatedAt = nowIso;
+
+    let updatedOrder: OrderRecord | undefined;
+    if (remainingAfter === 0) {
+      inv.paymentStatus = 'paid';
+      inv.paidAt = nowIso;
+      if (inv.linkedOrderId) {
+        updatedOrder = await this.verifyOrderPayment(inv.linkedOrderId, actorUser.name);
+      }
+    } else {
+      const otherPending = (this.state.invoicePayments || []).some(
+        (p) => p.invoiceId === inv.id && p.id !== payment.id && p.status === 'pending',
+      );
+      inv.paymentStatus = otherPending
+        ? 'submitted'
+        : payment.paymentType === 'dp'
+          ? 'dp'
+          : 'cicil';
+      if (inv.linkedOrderId) {
+        const ord = this.state.orders.find((o) => o.id === inv.linkedOrderId);
+        if (ord && ord.paymentStatus !== 'paid') {
+          ord.paymentStatus = inv.paymentStatus;
+          updatedOrder = ord;
+        }
+      }
+    }
+
+    await this.persist();
+    return { payment, salesInvoice: inv, order: updatedOrder };
+  }
+
+  public async rejectInvoicePayment(
+    paymentId: string,
+    reason: string,
+    actorUser: PublicUser,
+  ): Promise<{ payment: InvoicePaymentRecord; salesInvoice?: SalesInvoice }> {
+    await this.init();
+    const payment = (this.state.invoicePayments || []).find((p) => p.id === paymentId);
+    if (!payment) throw new Error('Data pembayaran tidak ditemukan.');
+    if ((payment.status ?? 'approved') !== 'pending') {
+      throw new Error('Hanya pembayaran berstatus Pending yang dapat ditolak.');
+    }
+
+    payment.status = 'rejected';
+    payment.rejectionReason = reason.trim() || 'Bukti pembayaran tidak sesuai atau belum masuk mutasi.';
+    payment.approvedBy = actorUser.name;
+    payment.approvedAt = new Date().toISOString();
+
+    const inv = (this.state.salesInvoices || []).find((i) => i.id === payment.invoiceId);
+    if (inv) {
+      this.recalculateInvoicePaymentState(inv);
+    }
+
+    await this.persist();
+    return { payment, salesInvoice: inv };
+  }
+
   public async deleteInvoicePayment(paymentId: string): Promise<void> {
     await this.init();
     if (!Array.isArray(this.state.invoicePayments)) {
@@ -5102,34 +5456,7 @@ class StoreRepository {
 
     const inv = (this.state.salesInvoices || []).find((i) => i.id === target.invoiceId);
     if (inv) {
-      const remainingRecords = this.state.invoicePayments.filter((p) => p.invoiceId === inv.id);
-      const recalculatedPaid = remainingRecords.reduce((s, r) => s + r.amount, 0);
-      inv.paidAmount = recalculatedPaid;
-      inv.remainingAmount = Math.max(0, inv.totalAmount - recalculatedPaid);
-      inv.updatedAt = new Date().toISOString();
-
-      if (inv.remainingAmount === 0 && recalculatedPaid > 0) {
-        inv.paymentStatus = 'paid';
-      } else if (recalculatedPaid === 0) {
-        inv.paymentStatus = 'unpaid';
-        inv.paidAt = undefined;
-      } else {
-        const hasDp = remainingRecords.some((r) => r.paymentType === 'dp');
-        const latestType = remainingRecords[0]?.paymentType;
-        inv.paymentStatus = latestType === 'dp' || (hasDp && remainingRecords.length === 1) ? 'dp' : 'cicil';
-        inv.paidAt = undefined;
-      }
-
-      if (inv.linkedOrderId) {
-        const ord = this.state.orders.find((o) => o.id === inv.linkedOrderId);
-        if (ord && inv.paymentStatus !== 'paid') {
-          ord.paymentStatus = inv.paymentStatus;
-          ord.paidAt = undefined;
-          if (ord.orderStatus === 'diproses') {
-            ord.orderStatus = 'menunggu_bayar';
-          }
-        }
-      }
+      this.recalculateInvoicePaymentState(inv);
     }
 
     await this.persist();

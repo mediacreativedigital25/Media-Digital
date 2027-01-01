@@ -213,6 +213,7 @@ interface StorefrontViewProps {
   authToken: string | null;
   isDark?: boolean;
   initialInvoiceNumber?: string;
+  onOpenPayPage?: (invoiceNumber?: string) => void;
   onPublicInvoiceChange?: (invoiceNumber?: string) => void;
   onToggleTheme?: () => void;
   onOpenLogin: () => void;
@@ -231,6 +232,7 @@ export function StorefrontView({
   authToken,
   isDark = false,
   initialInvoiceNumber,
+  onOpenPayPage,
   onPublicInvoiceChange,
   onToggleTheme,
   onOpenLogin,
@@ -683,8 +685,12 @@ export function StorefrontView({
             <button
               type="button"
               onClick={() => {
-                setLookupOpen(true);
-                setLookupError('');
+                if (onOpenPayPage) {
+                  onOpenPayPage();
+                } else {
+                  setLookupOpen(true);
+                  setLookupError('');
+                }
               }}
               className="py-1 text-slate-600 whitespace-nowrap shrink-0 transition-colors hover:text-[#1677FF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1677FF] focus-visible:ring-offset-4 dark:text-slate-300 dark:hover:text-[#60A5FA] dark:focus-visible:ring-offset-[#0F172A]"
             >
@@ -787,8 +793,12 @@ export function StorefrontView({
                 type="button"
                 onClick={() => {
                   setMobileNavOpen(false);
-                  setLookupOpen(true);
-                  setLookupError('');
+                  if (onOpenPayPage) {
+                    onOpenPayPage();
+                  } else {
+                    setLookupOpen(true);
+                    setLookupError('');
+                  }
                 }}
                 className="rounded-lg px-3 py-2.5 text-left text-sm font-medium text-slate-700 transition-colors hover:bg-[#F4F7FC] hover:text-[#1677FF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1677FF] dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-[#60A5FA]"
               >
@@ -842,8 +852,12 @@ export function StorefrontView({
             <button
               type="button"
               onClick={() => {
-                setLookupOpen(true);
-                setLookupError('');
+                if (onOpenPayPage) {
+                  onOpenPayPage();
+                } else {
+                  setLookupOpen(true);
+                  setLookupError('');
+                }
               }}
               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-[#E6E8EC] bg-white px-4 py-2 text-xs font-medium text-[#1D2129] whitespace-nowrap transition-colors hover:border-[#1677FF] hover:text-[#1677FF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1677FF] dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100 dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA]"
             >
@@ -1555,8 +1569,12 @@ export function StorefrontView({
                   <button
                     type="button"
                     onClick={() => {
-                      setLookupOpen(true);
-                      setLookupError('');
+                      if (onOpenPayPage) {
+                        onOpenPayPage();
+                      } else {
+                        setLookupOpen(true);
+                        setLookupError('');
+                      }
                     }}
                     className="text-left transition-colors hover:text-[#1677FF] focus-visible:outline-none focus-visible:underline dark:hover:text-[#60A5FA]"
                   >

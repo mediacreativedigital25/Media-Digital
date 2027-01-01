@@ -156,6 +156,7 @@ export function CashTransactionsSection({
     // 1. Pemasukan dari Penerimaan Pembayaran Invoice (DP / Cicil / Lunas)
     const coveredInvoiceNumbers = new Set<string>();
     for (const p of invoicePayments) {
+      if ((p.status ?? 'approved') !== 'approved') continue;
       coveredInvoiceNumbers.add(p.invoiceNumber.trim().toUpperCase());
       const matchedAcc = accountByNameLower.get((p.paymentMethod || '').trim().toLowerCase());
       const typeLabel =

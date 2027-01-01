@@ -1,0 +1,791 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  ExternalLink,
+  Moon,
+  Search,
+  Sun,
+  Upload,
+  XCircle,
+} from 'lucide-react';
+import {
+  apiFetch,
+  formatDateShort,
+  formatDateTime,
+  formatRupiah,
+  isSafeMediaUrl,
+} from '../lib/api.ts';
+import type {
+  CashBankAccount,
+  InvoicePaymentStatus,
+  OrderRecord,
+  PaymentSchemeType,
+  PaymentStatus,
+  PublicUser,
+} from '../types/domain.ts';
+import { BankLogoBadge } from './BankLogoBadge.tsx';
+
+interface SalesInvoiceSummary {
+  invoiceNumber: string;
+  invoiceDate: string;
+  dueDate: string;
+  paidAmount: number;
+  remainingAmount: number;
+  paymentStatus: PaymentStatus;
+  cancelReason?: string;
+  items: Array<{
+    productName: string;
+    qty: number;
+    unitPrice: number;
+    subtotal: number;
+  }>;
+}
+
+interface PublicPaymentHistoryItem {
+  id: string;
+  paymentNumber: string;
+  paymentDate: string;
+  paymentType: PaymentSchemeType;
+  paymentMethod: string;
+  amount: number;
+  status: InvoicePaymentStatus;
+  proofUrl?: string;
+  notes: string;
+  rejectionReason?: string;
+  createdAt: string;
+  approvedAt?: string;
+}
+
+interface PublicPayPageProps {
+  initialInvoiceNumber?: string;
+  paymentMethods: CashBankAccount[];
+  currentUser: PublicUser | null;
+  authToken: string | null;
+  isDark: boolean;
+  onToggleTheme: () => void;
+  onBackHome: () => void;
+  onOpenLogin: () => void;
+  onEnterPortal: () => void;
+  onInvoiceChange: (invoiceNumber?: string) => void;
+}
+
+const PAYMENT_STATUS_META: Record<PaymentStatus, { label: string; colorClass: string }> = {
+  unpaid: { label: 'Belum Lunas', colorClass: 'text-[#FAAD14]' },
+  submitted: { label: 'Menunggu Verifikasi', colorClass: 'text-[#1677FF]' },
+  dp: { label: 'DP (Sebagian)', colorClass: 'text-[#1677FF]' },
+  cicil: { label: 'Cicilan', colorClass: 'text-[#722ED1] dark:text-purple-400' },
+  paid: { label: 'Lunas', colorClass: 'text-[#52C41A]' },
+  refunded: { label: 'Refund', colorClass: 'text-[#FF4D4F]' },
+  void: { label: 'Dibatalkan (Void)', colorClass: 'text-[#FF4D4F]' },
+};
+
+const PAY_HISTORY_META: Record<InvoicePaymentStatus, { label: string; colorClass: string }> = {
+  pending: { label: 'Pending (Verifikasi)', colorClass: 'text-[#FAAD14]' },
+  approved: { label: 'Disetujui', colorClass: 'text-[#52C41A]' },
+  rejected: { label: 'Ditolak', colorClass: 'text-[#FF4D4F]' },
+};
+
+export function PublicPayPage({
+  initialInvoiceNumber,
+  paymentMethods,
+  currentUser,
+  authToken,
+  isDark,
+  onToggleTheme,
+  onBackHome,
+  onOpenLogin,
+  onEnterPortal,
+  onInvoiceChange,
+}: PublicPayPageProps) {
+  const [invoiceInput, setInvoiceInput] = useState(initialInvoiceNumber ?? '');
+  const [phoneInput, setPhoneInput] = useState('');
+  const [loadingLookup, setLoadingLookup] = useState(false);
+  const [lookupError, setLookupError] = useState('');
+
+  const [order, setOrder] = useState<OrderRecord | null>(null);
+  const [summary, setSummary] = useState<SalesInvoiceSummary | null>(null);
+  const [history, setHistory] = useState<PublicPaymentHistoryItem[]>([]);
+
+  // Submit proof form state
+  const [selectedMethod, setSelectedMethod] = useState('');
+  const [paymentType, setPaymentType] = useState<PaymentSchemeType>('lunas');
+  const [amountInput, setAmountInput] = useState('');
+  const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [notes, setNotes] = useState('');
+  const [proofFile, setProofFile] = useState<File | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [submitSuccess, setSubmitSuccess] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const effectiveStatus: PaymentStatus = summary?.paymentStatus ?? order?.paymentStatus ?? 'unpaid';
+  const totalAmount = order?.totalAmount ?? 0;
+  const paidAmount = summary?.paidAmount ?? (effectiveStatus === 'paid' ? totalAmount : 0);
+  const remainingAmount =
+    summary?.remainingAmount ?? Math.max(0, totalAmount - paidAmount);
+  const canSubmitProof =
+    Boolean(order) &&
+    effectiveStatus !== 'paid' &&
+    effectiveStatus !== 'void' &&
+    effectiveStatus !== 'refunded' &&
+    remainingAmount > 0;
+
+  useEffect(() => {
+    if (paymentMethods.length > 0 && !selectedMethod) {
+      setSelectedMethod(paymentMethods[0].name);
+    }
+  }, [paymentMethods, selectedMethod]);
+
+  async function runLookup(targetInv: string, phone: string, silentOnAuthError = false) {
+    const cleanInv = targetInv.trim();
+    if (!cleanInv) {
+      setLookupError('Masukkan nomor invoice terlebih dahulu.');
+      return;
+    }
+    setLoadingLookup(true);
+    setLookupError('');
+    try {
+      const qs = phone.trim() ? `?phone=${encodeURIComponent(phone.trim())}` : '';
+      const res = await apiFetch<{
+        order: OrderRecord;
+        salesInvoiceSummary?: SalesInvoiceSummary;
+        paymentHistory?: PublicPaymentHistoryItem[];
+      }>(`/api/public/invoices/${encodeURIComponent(cleanInv)}${qs}`, {
+        token: authToken ?? undefined,
+      });
+      setOrder(res.order);
+      setSummary(res.salesInvoiceSummary ?? null);
+      setHistory(Array.isArray(res.paymentHistory) ? res.paymentHistory : []);
+
+      const nextRem =
+        res.salesInvoiceSummary?.remainingAmount ??
+        (res.order.paymentStatus === 'paid' ? 0 : res.order.totalAmount);
+      setAmountInput(nextRem > 0 ? String(nextRem) : '');
+      setPaymentType('lunas');
+      if (res.order.paymentMethodName) {
+        setSelectedMethod(res.order.paymentMethodName);
+      }
+      onInvoiceChange(res.order.invoiceNumber);
+    } catch (err) {
+      setOrder(null);
+      setSummary(null);
+      setHistory([]);
+      const msg = err instanceof Error ? err.message : 'Gagal memuat data invoice.';
+      if (!silentOnAuthError) {
+        setLookupError(msg);
+      } else {
+        setLookupError('Masukkan nomor WhatsApp pemesan untuk menampilkan rincian tagihan.');
+      }
+    } finally {
+      setLoadingLookup(false);
+    }
+  }
+
+  useEffect(() => {
+    const inv = initialInvoiceNumber?.trim();
+    if (!inv) return;
+    setInvoiceInput(inv);
+    if (authToken) {
+      void runLookup(inv, phoneInput, true);
+    } else if (phoneInput.trim().length >= 6) {
+      void runLookup(inv, phoneInput, false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialInvoiceNumber, authToken]);
+
+  async function handleLookupSubmit(e: FormEvent) {
+    e.preventDefault();
+    setSubmitSuccess('');
+    setSubmitError('');
+    await runLookup(invoiceInput, phoneInput, false);
+  }
+
+  async function handleSubmitProof(e: FormEvent) {
+    e.preventDefault();
+    if (!order) return;
+    if (!proofFile) {
+      setSubmitError('Pilih file bukti transfer (JPG, PNG, WEBP, atau PDF).');
+      return;
+    }
+    const parsedAmount = Math.round(Number(amountInput.replace(/\D/g, '')) || 0);
+    if (parsedAmount <= 0) {
+      setSubmitError('Nominal pembayaran harus lebih dari Rp 0.');
+      return;
+    }
+    if (parsedAmount > remainingAmount) {
+      setSubmitError(
+        `Nominal melebihi sisa tagihan (${formatRupiah(remainingAmount)}).`,
+      );
+      return;
+    }
+
+    setSubmitting(true);
+    setSubmitError('');
+    setSubmitSuccess('');
+    try {
+      const formData = new FormData();
+      formData.append('file', proofFile);
+      formData.append('clientPhone', phoneInput.trim());
+      formData.append('amount', String(parsedAmount));
+      formData.append('paymentMethod', selectedMethod || 'Transfer Bank');
+      formData.append('paymentType', paymentType);
+      formData.append('paymentDate', paymentDate);
+      if (notes.trim()) formData.append('notes', notes.trim());
+
+      const res = await fetch(
+        `/api/public/orders/${encodeURIComponent(order.id)}/payment-proof`,
+        {
+          method: 'POST',
+          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+          body: formData,
+        },
+      );
+      const data = (await res.json()) as {
+        error?: string;
+        order?: OrderRecord;
+        payment?: { paymentNumber: string; amount: number };
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal mengirim bukti pembayaran.');
+      }
+
+      setProofFile(null);
+      setNotes('');
+      const payLabel = data.payment?.paymentNumber
+        ? ` (${data.payment.paymentNumber})`
+        : '';
+      setSubmitSuccess(
+        `Bukti pembayaran${payLabel} sebesar ${formatRupiah(parsedAmount)} berhasil dikirim dan berstatus Pending menunggu validasi admin.`,
+      );
+      await runLookup(order.invoiceNumber, phoneInput, true);
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error ? err.message : 'Gagal mengirim bukti pembayaran.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function copyText(id: string, value: string) {
+    navigator.clipboard?.writeText(value);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
+  }
+
+  const statusInfo = PAYMENT_STATUS_META[effectiveStatus] ?? PAYMENT_STATUS_META.unpaid;
+
+  return (
+    <div className="min-h-screen bg-[#F5F6F8] text-[#1D2129] dark:bg-slate-950 dark:text-slate-100">
+      <header className="sticky top-0 z-30 border-b border-[#E6E8EC] bg-white/95 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onBackHome}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E8EC] bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-[#F5F6F8] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Beranda</span>
+            </button>
+            <div>
+              <div className="font-display text-sm font-bold leading-tight">
+                Media Creative Digital
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                Cek Tagihan &amp; Konfirmasi Pembayaran
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              aria-label="Ubah tema"
+              className="rounded-lg border border-[#E6E8EC] p-2 text-slate-600 hover:bg-[#F5F6F8] dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+            {currentUser ? (
+              <button
+                type="button"
+                onClick={onEnterPortal}
+                className="rounded-lg bg-[#1677FF] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0958D9]"
+              >
+                Dashboard
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenLogin}
+                className="rounded-lg border border-[#E6E8EC] bg-white px-3 py-1.5 text-xs font-medium hover:bg-[#F5F6F8] dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
+              >
+                Masuk
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
+        {/* Search / Verification Card */}
+        <section className="rounded-xl border border-[#E6E8EC] bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
+          <h1 className="font-display text-lg font-bold sm:text-xl">
+            Cek Tagihan &amp; Bayar
+          </h1>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Masukkan nomor invoice dan nomor WhatsApp pemesan untuk melihat rincian tagihan, rekening pembayaran, serta mengunggah bukti transfer.
+          </p>
+
+          <form
+            onSubmit={handleLookupSubmit}
+            className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-12"
+          >
+            <div className="sm:col-span-5">
+              <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                Nomor Invoice
+              </label>
+              <input
+                type="text"
+                required
+                value={invoiceInput}
+                onChange={(e) => setInvoiceInput(e.target.value)}
+                placeholder="Contoh: IN2026120001"
+                className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+            <div className="sm:col-span-5">
+              <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                Nomor WhatsApp Pemesan {currentUser ? '(Opsional jika pemilik/admin)' : ''}
+              </label>
+              <input
+                type="text"
+                required={!currentUser}
+                value={phoneInput}
+                onChange={(e) => setPhoneInput(e.target.value)}
+                placeholder="Contoh: 0812xxxxxxxx"
+                className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
+              />
+            </div>
+            <div className="flex items-end sm:col-span-2">
+              <button
+                type="submit"
+                disabled={loadingLookup}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#1677FF] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0958D9] disabled:opacity-60"
+              >
+                <Search className="h-4 w-4" />
+                <span>{loadingLookup ? 'Mencari...' : 'Cek'}</span>
+              </button>
+            </div>
+          </form>
+
+          {lookupError && (
+            <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+              {lookupError}
+            </div>
+          )}
+        </section>
+
+        {order && (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Left column: Invoice details + Payment history */}
+            <div className="space-y-6 lg:col-span-7">
+              <section className="rounded-xl border border-[#E6E8EC] bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E6E8EC] pb-4 dark:border-slate-800">
+                  <div>
+                    <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                      Nomor Invoice
+                    </div>
+                    <div className="font-mono-tabular mt-0.5 text-xl font-bold text-[#1677FF]">
+                      #{order.invoiceNumber}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[11px] text-slate-500">Status Tagihan</div>
+                    <div className={`mt-0.5 text-sm font-bold ${statusInfo.colorClass}`}>
+                      {statusInfo.label}
+                    </div>
+                  </div>
+                </div>
+
+                {effectiveStatus === 'void' && (
+                  <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                    Invoice ini telah dibatalkan (Void).
+                    {summary?.cancelReason ? ` Alasan: ${summary.cancelReason}` : ''}
+                  </div>
+                )}
+
+                <dl className="mt-4 grid grid-cols-2 gap-4 text-xs sm:grid-cols-3">
+                  <div>
+                    <dt className="text-slate-500">Pemesan</dt>
+                    <dd className="mt-0.5 font-semibold">{order.clientName}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500">Tanggal Invoice</dt>
+                    <dd className="font-mono-tabular mt-0.5 font-medium">
+                      {formatDateShort(summary?.invoiceDate || order.createdAt)}
+                    </dd>
+                  </div>
+                  {summary?.dueDate && (
+                    <div>
+                      <dt className="text-slate-500">Jatuh Tempo</dt>
+                      <dd className="font-mono-tabular mt-0.5 font-medium">
+                        {formatDateShort(summary.dueDate)}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+
+                <div className="mt-5 overflow-x-auto rounded-lg border border-[#E6E8EC] dark:border-slate-800">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-[#E6E8EC] bg-[#FAFAFB] text-slate-500 dark:border-slate-800 dark:bg-slate-800/60">
+                      <tr>
+                        <th className="px-3.5 py-2.5 font-medium">Layanan</th>
+                        <th className="px-3.5 py-2.5 text-right font-medium">Qty</th>
+                        <th className="px-3.5 py-2.5 text-right font-medium">Harga</th>
+                        <th className="px-3.5 py-2.5 text-right font-medium">Subtotal</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E6E8EC] dark:divide-slate-800">
+                      {(summary?.items && summary.items.length > 0
+                        ? summary.items
+                        : [
+                            {
+                              productName: order.productName,
+                              qty: order.quantity,
+                              unitPrice: order.unitPrice,
+                              subtotal: order.unitPrice * order.quantity,
+                            },
+                          ]
+                      ).map((it, idx) => (
+                        <tr key={`${it.productName}-${idx}`}>
+                          <td className="px-3.5 py-2.5 font-medium">{it.productName}</td>
+                          <td className="font-mono-tabular px-3.5 py-2.5 text-right">
+                            {it.qty}
+                          </td>
+                          <td className="font-mono-tabular px-3.5 py-2.5 text-right">
+                            {formatRupiah(it.unitPrice)}
+                          </td>
+                          <td className="font-mono-tabular px-3.5 py-2.5 text-right font-semibold">
+                            {formatRupiah(it.subtotal)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="mt-4 space-y-1.5 border-t border-[#E6E8EC] pt-4 text-xs dark:border-slate-800">
+                  {order.discountAmount > 0 && (
+                    <div className="flex items-center justify-between text-slate-500">
+                      <span>Diskon</span>
+                      <span className="font-mono-tabular text-[#52C41A]">
+                        − {formatRupiah(order.discountAmount)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Total Tagihan</span>
+                    <span className="font-mono-tabular font-semibold">
+                      {formatRupiah(totalAmount)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Sudah Dibayar (Disetujui)</span>
+                    <span className="font-mono-tabular font-semibold text-[#52C41A]">
+                      {formatRupiah(paidAmount)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between border-t border-dashed border-[#E6E8EC] pt-2 text-sm dark:border-slate-700">
+                    <span className="font-semibold">Sisa Tagihan</span>
+                    <span className="font-mono-tabular text-base font-bold text-[#1677FF]">
+                      {formatRupiah(remainingAmount)}
+                    </span>
+                  </div>
+                </div>
+              </section>
+
+              {/* Payment History */}
+              <section className="rounded-xl border border-[#E6E8EC] bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
+                <h2 className="font-display text-sm font-semibold">
+                  Riwayat Konfirmasi Pembayaran
+                </h2>
+                {history.length === 0 ? (
+                  <p className="mt-2 text-xs text-slate-500">
+                    Belum ada konfirmasi pembayaran yang dikirim untuk invoice ini.
+                  </p>
+                ) : (
+                  <div className="mt-3 divide-y divide-[#E6E8EC] dark:divide-slate-800">
+                    {history.map((item) => {
+                      const meta = PAY_HISTORY_META[item.status] ?? PAY_HISTORY_META.pending;
+                      return (
+                        <div key={item.id} className="flex flex-wrap items-start justify-between gap-3 py-3 text-xs">
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono-tabular font-bold">
+                                {item.paymentNumber}
+                              </span>
+                              <span className={`font-semibold ${meta.colorClass}`}>
+                                {item.status === 'approved' ? (
+                                  <CheckCircle2 className="mr-0.5 inline h-3.5 w-3.5" />
+                                ) : item.status === 'rejected' ? (
+                                  <XCircle className="mr-0.5 inline h-3.5 w-3.5" />
+                                ) : (
+                                  <Clock className="mr-0.5 inline h-3.5 w-3.5" />
+                                )}
+                                {meta.label}
+                              </span>
+                            </div>
+                            <div className="text-slate-500">
+                              {item.paymentMethod} · {formatDateTime(item.createdAt)}
+                            </div>
+                            {item.notes && (
+                              <div className="text-slate-500">Catatan: {item.notes}</div>
+                            )}
+                            {item.status === 'rejected' && item.rejectionReason && (
+                              <div className="text-[#FF4D4F]">
+                                Alasan ditolak: {item.rejectionReason}
+                              </div>
+                            )}
+                          </div>
+                          <div className="text-right">
+                            <div className="font-mono-tabular font-bold">
+                              {formatRupiah(item.amount)}
+                            </div>
+                            {item.proofUrl && isSafeMediaUrl(item.proofUrl) && (
+                              <a
+                                href={item.proofUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#1677FF] hover:underline"
+                              >
+                                <span>Lihat Bukti</span>
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+
+            {/* Right column: Payment methods + Upload Proof form */}
+            <div className="space-y-6 lg:col-span-5">
+              {paymentMethods.length > 0 && canSubmitProof && (
+                <section className="rounded-xl border border-[#E6E8EC] bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
+                  <h2 className="font-display text-sm font-semibold">
+                    Rekening &amp; Metode Pembayaran
+                  </h2>
+                  <div className="mt-3 space-y-2.5">
+                    {paymentMethods.map((m) => (
+                      <div
+                        key={m.id}
+                        className="rounded-lg border border-[#E6E8EC] p-3 text-xs dark:border-slate-800"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            <BankLogoBadge
+                              bankName={m.bankName}
+                              bankLogoSlug={m.bankLogoSlug}
+                              accountType={m.accountType}
+                            />
+                            <div>
+                              <div className="font-semibold">{m.name}</div>
+                              <div className="font-mono-tabular text-slate-600 dark:text-slate-300">
+                                {m.bankName} {m.accountNumber !== '-' ? m.accountNumber : ''}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                a.n. {m.accountHolder}
+                              </div>
+                            </div>
+                          </div>
+                          {m.accountNumber && m.accountNumber !== '-' && (
+                            <button
+                              type="button"
+                              onClick={() => copyText(m.id, m.accountNumber)}
+                              className="inline-flex shrink-0 items-center gap-1 rounded border border-[#E6E8EC] px-2 py-1 text-[11px] hover:bg-[#F5F6F8] dark:border-slate-700 dark:hover:bg-slate-800"
+                            >
+                              {copiedId === m.id ? (
+                                <Check className="h-3 w-3 text-[#52C41A]" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                              <span>{copiedId === m.id ? 'Tersalin' : 'Salin'}</span>
+                            </button>
+                          )}
+                        </div>
+                        {m.qrisImageUrl && isSafeMediaUrl(m.qrisImageUrl) && (
+                          <img
+                            src={m.qrisImageUrl}
+                            alt={`QRIS ${m.name}`}
+                            className="mt-3 max-h-56 w-auto rounded-lg border border-[#E6E8EC] object-contain dark:border-slate-700"
+                          />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              <section className="rounded-xl border border-[#E6E8EC] bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
+                <h2 className="font-display text-sm font-semibold">
+                  Kirim Bukti Bayar
+                </h2>
+
+                {submitSuccess && (
+                  <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+                    {submitSuccess}
+                  </div>
+                )}
+
+                {effectiveStatus === 'paid' ? (
+                  <div className="mt-3 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>Tagihan ini sudah Lunas. Terima kasih atas pembayaran Anda.</span>
+                  </div>
+                ) : !canSubmitProof ? (
+                  <p className="mt-2 text-xs text-slate-500">
+                    Konfirmasi pembayaran tidak tersedia untuk status tagihan saat ini.
+                  </p>
+                ) : (
+                  <form onSubmit={handleSubmitProof} className="mt-4 space-y-3 text-xs">
+                    <div>
+                      <label className="block font-medium text-slate-600 dark:text-slate-300">
+                        Metode Pembayaran
+                      </label>
+                      <select
+                        value={selectedMethod}
+                        onChange={(e) => setSelectedMethod(e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      >
+                        {paymentMethods.map((m) => (
+                          <option key={m.id} value={m.name}>
+                            {m.name} ({m.bankName})
+                          </option>
+                        ))}
+                        {paymentMethods.length === 0 && (
+                          <option value="Transfer Bank">Transfer Bank</option>
+                        )}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="block font-medium text-slate-600 dark:text-slate-300">
+                          Jenis Pembayaran
+                        </label>
+                        <select
+                          value={paymentType}
+                          onChange={(e) => {
+                            const next = e.target.value as PaymentSchemeType;
+                            setPaymentType(next);
+                            if (next === 'lunas') {
+                              setAmountInput(String(remainingAmount));
+                            }
+                          }}
+                          className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                        >
+                          <option value="lunas">Pelunasan (Lunas)</option>
+                          <option value="dp">DP (Uang Muka)</option>
+                          <option value="cicil">Cicilan</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-600 dark:text-slate-300">
+                          Tanggal Transfer
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={paymentDate}
+                          onChange={(e) => setPaymentDate(e.target.value)}
+                          className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-slate-600 dark:text-slate-300">
+                        Nominal Transfer (Rp)
+                      </label>
+                      <input
+                        type="number"
+                        required
+                        min={1}
+                        max={remainingAmount}
+                        value={amountInput}
+                        onChange={(e) => setAmountInput(e.target.value)}
+                        placeholder={String(remainingAmount)}
+                        className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-sm font-semibold dark:border-slate-700 dark:bg-slate-800"
+                      />
+                      <div className="mt-1 text-[11px] text-slate-500">
+                        Maks. sisa tagihan: <span className="font-mono-tabular font-medium">{formatRupiah(remainingAmount)}</span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-slate-600 dark:text-slate-300">
+                        Bukti Transfer (JPG, PNG, WEBP, PDF)
+                      </label>
+                      <label className="mt-1 flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-[#E6E8EC] bg-[#FAFAFB] px-3 py-4 text-xs text-slate-600 hover:border-[#1677FF] hover:text-[#1677FF] dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-300">
+                        <Upload className="h-4 w-4" />
+                        <span className="truncate">
+                          {proofFile ? proofFile.name : 'Pilih file bukti transfer'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*,application/pdf,.heic,.heif"
+                          onChange={(e) => setProofFile(e.target.files?.[0] ?? null)}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-slate-600 dark:text-slate-300">
+                        Catatan (Opsional)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={notes}
+                        onChange={(e) => setNotes(e.target.value)}
+                        placeholder="Contoh: Transfer dari rekening a.n. Budi"
+                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                    </div>
+
+                    {submitError && (
+                      <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                        {submitError}
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#1677FF] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0958D9] disabled:opacity-60"
+                    >
+                      <Upload className="h-4 w-4" />
+                      <span>{submitting ? 'Mengirim Bukti...' : 'Kirim Bukti Bayar'}</span>
+                    </button>
+                    <p className="text-[11px] text-slate-500">
+                      Pembayaran yang dikirim akan tercatat sebagai <strong>Pending</strong> dan divalidasi oleh admin sebelum status tagihan diperbarui.
+                    </p>
+                  </form>
+                )}
+              </section>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
