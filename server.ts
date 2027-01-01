@@ -2760,6 +2760,33 @@ async function startServer(): Promise<void> {
         (v, idx, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === idx,
       );
 
+      const normalizeCat = (v: string) =>
+        v
+          .toLowerCase()
+          .replace(/[-_]+/g, ' ')
+          .replace(/[^a-z0-9\s]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+      const IGNORED_WP_CATEGORIES = new Set(['salespage', 'sales page', 'tema undangan', 'demo']);
+      const matchedIgnored = postCategories.find((c) => IGNORED_WP_CATEGORIES.has(normalizeCat(c)));
+      if (matchedIgnored) {
+        const msg = `Kategori "${matchedIgnored}" diabaikan (tidak dibuatkan tagihan/SO).`;
+        pushWpWebhookLog({
+          statusCode: 200,
+          outcome: 'skipped',
+          postId: wpPostId || undefined,
+          postType: postType || undefined,
+          postTitle: postTitle || undefined,
+          authorEmail: authorEmail || undefined,
+          message: msg,
+        });
+        res.status(200).json({
+          skipped: true,
+          reason: msg,
+        });
+        return;
+      }
+
       if (!wpPostId || !postTitle) {
         const msg = 'Field post_id (wpPostId) dan post_title (Nama Mempelai) wajib diisi.';
         pushWpWebhookLog({

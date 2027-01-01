@@ -2102,63 +2102,243 @@ if (!defined('QUEINVITE_WP_WEBHOOK_SECRET')) {
   define('QUEINVITE_WP_WEBHOOK_SECRET', 'ISI_DENGAN_WP_WEBHOOK_SECRET');
 }
 
-// 1. Otomatis konfirmasi SO, terbitkan Invoice & kirim notifikasi WA saat undangan dipublish
-// Menggunakan wp_after_insert_post (WP 5.6+) agar judul & kategori postingan sudah tersimpan penuh.
-$queinvite_send_post_webhook = function ($post_id, $post, $update, $post_before) {
-  if (!$post || $post->post_status !== 'publish') return;
-  if ($post_before && $post_before->post_status === 'publish') return; // cegah kirim ulang saat edit
-  if (wp_is_post_revision($post_id) || wp_is_post_autosave($post_id)) return;
+// 1. Otomatis buat SO (Confirmed), terbitkan Invoice & kirim WA saat undangan dipublish
+//    + abaikan kategori Salespage, Tema Undangan, dan Demo
+//    + simpan meta tagihan, tampilkan notice di editor & kolom "Tagihan" di Semua Pos
+if (!function_exists('queinvite_normalize_cat')) {
+  function queinvite_normalize_cat($val) {
+    $s = strtolower((string) $val);
+    $s = preg_replace('/[-_]+/', ' ', $s);
+    $s = preg_replace('/[^a-z0-9\\s]/', '', $s);
+    return trim(preg_replace('/\\s+/', ' ', $s));
+  }
+}
 
-  // Mendukung post standar & CPT undangan umum di WeddingSaaS (tambahkan slug CPT Anda jika berbeda)
-  $allowed_types = ['post', 'invitation', 'invitations', 'undangan', 'wedding'];
-  if (!in_array($post->post_type, $allowed_types, true)) return;
+if (!function_exists('queinvite_dispatch_post_invoice')) {
+  function queinvite_dispatch_post_invoice($post_id, $force = false) {
+    $post = get_post($post_id);
+    if (!$post || $post->post_status !== 'publish') return;
+    if (wp_is_post_revision($post_id) || wp_is_post_autosave($post_id)) return;
 
-  $author = get_userdata($post->post_author);
-  $post_categories = [];
-  $post_category_slugs = [];
-  $taxonomies = ($post->post_type === 'post')
-    ? ['category']
-    : array_values(array_filter(
-        get_object_taxonomies($post->post_type, 'names'),
-        function ($tax) {
-          return !in_array($tax, ['post_tag', 'post_format', 'language', 'term_language'], true) && is_taxonomy_hierarchical($tax);
+    $allowed_types = ['post', 'invitation', 'invitations', 'undangan', 'wedding'];
+    if (!in_array($post->post_type, $allowed_types, true)) return;
+
+    // Cegah kirim ulang jika invoice sudah tersimpan (kecuali dipaksa klik Kirim Ulang)
+    $existing_inv = get_post_meta($post_id, '_mcd_invoice_number', true);
+    if ($existing_inv && !$force) return;
+
+    $post_categories = [];
+    $post_category_slugs = [];
+    $taxonomies = ($post->post_type === 'post')
+      ? ['category']
+      : array_values(array_filter(
+          get_object_taxonomies($post->post_type, 'names'),
+          function ($tax) {
+            return !in_array($tax, ['post_tag', 'post_format', 'language', 'term_language'], true) && is_taxonomy_hierarchical($tax);
+          }
+        ));
+    foreach ($taxonomies as $tax) {
+      $terms = get_the_terms($post->ID, $tax);
+      if (!empty($terms) && !is_wp_error($terms)) {
+        foreach ($terms as $term) {
+          $post_categories[] = html_entity_decode($term->name, ENT_QUOTES, 'UTF-8');
+          $post_category_slugs[] = $term->slug;
         }
-      ));
-  foreach ($taxonomies as $tax) {
-    $terms = get_the_terms($post->ID, $tax);
-    if (!empty($terms) && !is_wp_error($terms)) {
-      foreach ($terms as $term) {
-        $post_categories[] = html_entity_decode($term->name, ENT_QUOTES, 'UTF-8');
-        $post_category_slugs[] = $term->slug;
       }
     }
+    $post_categories = array_values(array_unique($post_categories));
+    $post_category_slugs = array_values(array_unique($post_category_slugs));
+
+    // Daftar kategori yang diabaikan (tidak dibuatkan tagihan)
+    $ignored_cats = ['salespage', 'sales page', 'tema undangan', 'demo'];
+    foreach (array_merge($post_categories, $post_category_slugs) as $cat_label) {
+      if (in_array(queinvite_normalize_cat($cat_label), $ignored_cats, true)) {
+        update_post_meta($post_id, '_mcd_invoice_status', 'ignored');
+        update_post_meta($post_id, '_mcd_invoice_message', 'Kategori diabaikan: ' . $cat_label);
+        return;
+      }
+    }
+
+    $title = trim(html_entity_decode(get_the_title($post), ENT_QUOTES, 'UTF-8'));
+    if ($title === '') {
+      update_post_meta($post_id, '_mcd_invoice_status', 'error');
+      update_post_meta($post_id, '_mcd_invoice_message', 'Judul postingan kosong; isi judul lalu klik Kirim Ulang.');
+      set_transient('mcd_inv_notice_' . $post_id, ['type' => 'error', 'text' => 'Tagihan gagal: judul postingan masih kosong.'], 60);
+      return;
+    }
+
+    $author = get_userdata($post->post_author);
+    $payload = [
+      'post_id'             => (string) $post->ID,
+      'post_type'           => (string) $post->post_type,
+      'post_title'          => $title,
+      'post_url'            => get_permalink($post),
+      'post_status'         => (string) $post->post_status,
+      'post_date'           => get_the_date('Y-m-d', $post),
+      'post_categories'     => $post_categories,
+      'post_category_slugs' => $post_category_slugs,
+      'author_email'        => $author ? $author->user_email : '',
+      'author_username'     => $author ? $author->user_login : '',
+    ];
+
+    $res = wp_remote_post('${wpWebhookUrl}', [
+      'timeout'  => 12,
+      'blocking' => true,
+      'headers'  => [
+        'Content-Type'     => 'application/json',
+        'X-Webhook-Secret' => QUEINVITE_WP_WEBHOOK_SECRET,
+      ],
+      'body' => wp_json_encode($payload),
+    ]);
+
+    if (is_wp_error($res)) {
+      $err = $res->get_error_message();
+      update_post_meta($post_id, '_mcd_invoice_status', 'error');
+      update_post_meta($post_id, '_mcd_invoice_message', $err);
+      set_transient('mcd_inv_notice_' . $post_id, ['type' => 'error', 'text' => 'Gagal menghubungi server tagihan: ' . $err], 60);
+      return;
+    }
+
+    $code = wp_remote_retrieve_response_code($res);
+    $raw_body = wp_remote_retrieve_body($res);
+    $data = json_decode($raw_body, true);
+
+    if ($code < 200 || $code >= 300) {
+      $err = isset($data['error']) ? $data['error'] : ('HTTP ' . $code . ': ' . wp_trim_words(wp_strip_all_tags($raw_body), 20));
+      update_post_meta($post_id, '_mcd_invoice_status', 'error');
+      update_post_meta($post_id, '_mcd_invoice_message', $err);
+      set_transient('mcd_inv_notice_' . $post_id, ['type' => 'error', 'text' => 'Tagihan gagal (HTTP ' . $code . '): ' . $err], 60);
+      return;
+    }
+
+    if (!empty($data['skipped'])) {
+      $reason = isset($data['reason']) ? $data['reason'] : 'Dilewati oleh server.';
+      update_post_meta($post_id, '_mcd_invoice_status', 'ignored');
+      update_post_meta($post_id, '_mcd_invoice_message', $reason);
+      return;
+    }
+
+    if (!empty($data['salesInvoice']['invoiceNumber'])) {
+      $inv_num = sanitize_text_field($data['salesInvoice']['invoiceNumber']);
+      $inv_total = isset($data['salesInvoice']['totalAmount']) ? (float) $data['salesInvoice']['totalAmount'] : 0;
+      $pay_url = isset($data['salesInvoice']['payUrl']) ? esc_url_raw($data['salesInvoice']['payUrl']) : '';
+      $so_num = isset($data['salesOrder']['soNumber']) ? sanitize_text_field($data['salesOrder']['soNumber']) : '';
+
+      update_post_meta($post_id, '_mcd_invoice_status', 'unpaid');
+      update_post_meta($post_id, '_mcd_invoice_number', $inv_num);
+      update_post_meta($post_id, '_mcd_invoice_total', $inv_total);
+      update_post_meta($post_id, '_mcd_pay_url', $pay_url);
+      update_post_meta($post_id, '_mcd_so_number', $so_num);
+      update_post_meta($post_id, '_mcd_invoice_message', isset($data['message']) ? sanitize_text_field($data['message']) : 'Tagihan terbit.');
+
+      set_transient(
+        'mcd_inv_notice_' . $post_id,
+        [
+          'type' => 'success',
+          'text' => 'Tagihan otomatis terbit: ' . $inv_num . ($so_num ? ' (' . $so_num . ')' : '') . ' · Rp ' . number_format($inv_total, 0, ',', '.'),
+          'pay_url' => $pay_url,
+        ],
+        60
+      );
+    }
+  }
+}
+
+add_action('wp_after_insert_post', function ($post_id, $post, $update, $post_before) {
+  if (!$post || $post->post_status !== 'publish') return;
+  if ($post_before && $post_before->post_status === 'publish') return;
+  queinvite_dispatch_post_invoice($post_id, false);
+}, 20, 4);
+
+// Aksi manual "Kirim Ulang / Terbitkan Tagihan" dari WP Admin (terproteksi nonce)
+add_action('admin_post_queinvite_resend_invoice', function () {
+  $post_id = isset($_GET['post_id']) ? (int) $_GET['post_id'] : 0;
+  if (!$post_id || !current_user_can('edit_post', $post_id)) {
+    wp_die('Akses ditolak.');
+  }
+  check_admin_referer('queinvite_resend_' . $post_id);
+  queinvite_dispatch_post_invoice($post_id, true);
+  $ref = wp_get_referer() ?: admin_url('edit.php');
+  wp_safe_redirect($ref);
+  exit;
+});
+
+// Notice status tagihan di atas editor Pos setelah klik Terbitkan
+add_action('admin_notices', function () {
+  if (!is_admin()) return;
+  $screen = function_exists('get_current_screen') ? get_current_screen() : null;
+  if (!$screen || $screen->base !== 'post' || empty($_GET['post'])) return;
+
+  $post_id = (int) $_GET['post'];
+  $notice = get_transient('mcd_inv_notice_' . $post_id);
+  if ($notice && is_array($notice)) {
+    delete_transient('mcd_inv_notice_' . $post_id);
+    $cls = ($notice['type'] === 'success') ? 'notice-success' : 'notice-error';
+    echo '<div class="notice ' . $cls . ' is-dismissible"><p><strong>' . esc_html($notice['text']) . '</strong>';
+    if (!empty($notice['pay_url'])) {
+      echo ' &nbsp; <a href="' . esc_url($notice['pay_url']) . '" target="_blank" rel="noopener">Lihat Link Bayar &rarr;</a>';
+    }
+    echo '</p></div>';
+    return;
   }
 
-  $payload = [
-    'post_id'             => (string) $post->ID,
-    'post_type'           => (string) $post->post_type,
-    'post_title'          => html_entity_decode(get_the_title($post), ENT_QUOTES, 'UTF-8'),
-    'post_url'            => get_permalink($post),
-    'post_status'         => (string) $post->post_status,
-    'post_date'           => get_the_date('Y-m-d', $post),
-    'post_categories'     => array_values(array_unique($post_categories)),
-    'post_category_slugs' => array_values(array_unique($post_category_slugs)),
-    'author_email'        => $author ? $author->user_email : '',
-    'author_username'     => $author ? $author->user_login : '',
-    // Opsional: 'partner_code' => get_user_meta($post->post_author, 'partner_code', true),
-  ];
+  $status = get_post_meta($post_id, '_mcd_invoice_status', true);
+  if ($status === 'error') {
+    $msg = get_post_meta($post_id, '_mcd_invoice_message', true);
+    $resend_url = wp_nonce_url(
+      admin_url('admin-post.php?action=queinvite_resend_invoice&post_id=' . $post_id),
+      'queinvite_resend_' . $post_id
+    );
+    echo '<div class="notice notice-error"><p><strong>Tagihan belum terbit:</strong> ' . esc_html($msg) . ' &nbsp; <a href="' . esc_url($resend_url) . '" class="button button-small">Kirim Ulang Tagihan</a></p></div>';
+  }
+});
 
-  wp_remote_post('${wpWebhookUrl}', [
-    'timeout'  => 10,
-    'blocking' => false,
-    'headers'  => [
-      'Content-Type'     => 'application/json',
-      'X-Webhook-Secret' => QUEINVITE_WP_WEBHOOK_SECRET,
-    ],
-    'body' => wp_json_encode($payload),
-  ]);
-};
-add_action('wp_after_insert_post', $queinvite_send_post_webhook, 20, 4);
+// Kolom "Tagihan" di halaman WP Admin -> Pos -> Semua Pos
+add_filter('manage_post_posts_columns', function ($columns) {
+  $columns['mcd_invoice'] = 'Tagihan';
+  return $columns;
+});
+add_action('manage_post_posts_custom_column', function ($column, $post_id) {
+  if ($column !== 'mcd_invoice') return;
+  $post_status = get_post_status($post_id);
+  $status = get_post_meta($post_id, '_mcd_invoice_status', true);
+  $inv_num = get_post_meta($post_id, '_mcd_invoice_number', true);
+  $inv_total = (float) get_post_meta($post_id, '_mcd_invoice_total', true);
+  $so_num = get_post_meta($post_id, '_mcd_so_number', true);
+  $pay_url = get_post_meta($post_id, '_mcd_pay_url', true);
+  $msg = get_post_meta($post_id, '_mcd_invoice_message', true);
+
+  if ($inv_num) {
+    echo '<strong>' . esc_html($inv_num) . '</strong>';
+    if ($inv_total > 0) {
+      echo '<br><span style="color:#555;">Rp ' . esc_html(number_format($inv_total, 0, ',', '.')) . '</span>';
+    }
+    if ($so_num) {
+      echo '<br><span style="color:#888;font-size:11px;">' . esc_html($so_num) . '</span>';
+    }
+    if ($pay_url) {
+      echo '<br><a href="' . esc_url($pay_url) . '" target="_blank" rel="noopener">Link Bayar</a>';
+    }
+  } elseif ($status === 'ignored') {
+    echo '<span style="color:#888;" title="' . esc_attr($msg) . '">Diabaikan</span>';
+  } elseif ($status === 'error') {
+    $resend_url = wp_nonce_url(
+      admin_url('admin-post.php?action=queinvite_resend_invoice&post_id=' . $post_id),
+      'queinvite_resend_' . $post_id
+    );
+    echo '<span style="color:#d63638;font-weight:600;" title="' . esc_attr($msg) . '">Gagal</span>';
+    echo '<br><span style="color:#888;font-size:11px;">' . esc_html(wp_trim_words($msg, 8)) . '</span>';
+    echo '<br><a href="' . esc_url($resend_url) . '">Kirim Ulang</a>';
+  } elseif ($post_status === 'publish') {
+    $resend_url = wp_nonce_url(
+      admin_url('admin-post.php?action=queinvite_resend_invoice&post_id=' . $post_id),
+      'queinvite_resend_' . $post_id
+    );
+    echo '<span style="color:#888;">Belum sinkron</span><br><a href="' . esc_url($resend_url) . '">Terbitkan Tagihan</a>';
+  } else {
+    echo '<span style="color:#bbb;">-</span>';
+  }
+}, 10, 2);
 
 // 2. Sinkronisasi otomatis user WordPress ber-role "author" menjadi Partner (tanpa password)
 if (!function_exists('queinvite_sync_single_author')) {
