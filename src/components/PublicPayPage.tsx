@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -6,10 +6,13 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  FileText,
+  Image as ImageIcon,
   Loader2,
   Moon,
   Search,
   Sun,
+  Trash2,
   Upload,
   XCircle,
 } from 'lucide-react';
@@ -126,10 +129,27 @@ export function PublicPayPage({
   const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
   const [proofFile, setProofFile] = useState<File | null>(null);
+  const [proofPreviewUrl, setProofPreviewUrl] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [submitSuccess, setSubmitSuccess] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!proofFile) {
+      setProofPreviewUrl(null);
+      return;
+    }
+    if (proofFile.type.startsWith('image/')) {
+      const url = URL.createObjectURL(proofFile);
+      setProofPreviewUrl(url);
+      return () => {
+        URL.revokeObjectURL(url);
+      };
+    }
+    setProofPreviewUrl(null);
+  }, [proofFile]);
 
   const effectiveStatus: PaymentStatus = summary?.paymentStatus ?? order?.paymentStatus ?? 'unpaid';
   const totalAmount = order?.totalAmount ?? 0;
@@ -170,6 +190,10 @@ export function PublicPayPage({
       setSummary(res.salesInvoiceSummary ?? null);
       setHistory(Array.isArray(res.paymentHistory) ? res.paymentHistory : []);
 
+      if (!phone.trim() && res.order.clientPhone) {
+        setPhoneInput(res.order.clientPhone);
+      }
+
       const nextRem =
         res.salesInvoiceSummary?.remainingAmount ??
         (res.order.paymentStatus === 'paid' ? 0 : res.order.totalAmount);
@@ -180,11 +204,11 @@ export function PublicPayPage({
       }
       onInvoiceChange(res.order.invoiceNumber);
     } catch (err) {
-      setOrder(null);
-      setSummary(null);
-      setHistory([]);
       const msg = err instanceof Error ? err.message : 'Gagal memuat data invoice.';
       if (!silentOnAuthError) {
+        setOrder(null);
+        setSummary(null);
+        setHistory([]);
         setLookupError(msg);
       } else {
         setLookupError('Masukkan nomor WhatsApp pemesan untuk menampilkan rincian tagihan.');
@@ -198,10 +222,13 @@ export function PublicPayPage({
     const inv = initialInvoiceNumber?.trim();
     if (!inv) return;
     setInvoiceInput(inv);
+    const effectivePhone = phoneInput.trim() || currentUser?.phone || '';
     if (authToken) {
-      void runLookup(inv, phoneInput, true);
-    } else if (phoneInput.trim().length >= 6) {
-      void runLookup(inv, phoneInput, false);
+      void runLookup(inv, effectivePhone, true);
+    } else if (effectivePhone.length >= 6) {
+      void runLookup(inv, effectivePhone, false);
+    } else {
+      setLookupError('Silakan masukkan nomor WhatsApp pemesan di bawah untuk membuka rincian tagihan.');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialInvoiceNumber, authToken]);
@@ -232,13 +259,16 @@ export function PublicPayPage({
       return;
     }
 
+    const effectivePhone =
+      phoneInput.trim() || order.clientPhone || currentUser?.phone || '';
+
     setSubmitting(true);
     setSubmitError('');
     setSubmitSuccess('');
     try {
       const formData = new FormData();
       formData.append('file', proofFile);
-      formData.append('clientPhone', phoneInput.trim());
+      formData.append('clientPhone', effectivePhone);
       formData.append('amount', String(parsedAmount));
       formData.append('paymentMethod', selectedMethod || 'Transfer Bank');
       formData.append('paymentType', paymentType);
@@ -270,7 +300,7 @@ export function PublicPayPage({
       setSubmitSuccess(
         `Bukti pembayaran${payLabel} sebesar ${formatRupiah(parsedAmount)} berhasil dikirim dan berstatus Pending menunggu validasi admin.`,
       );
-      await runLookup(order.invoiceNumber, phoneInput, true);
+      await runLookup(order.invoiceNumber, effectivePhone, true);
     } catch (err) {
       setSubmitError(
         err instanceof Error ? err.message : 'Gagal mengirim bukti pembayaran.',
@@ -763,18 +793,69 @@ export function PublicPayPage({
                       <label className="block font-medium text-slate-600 dark:text-slate-300">
                         Bukti Transfer (JPG, PNG, WEBP, PDF)
                       </label>
-                      <label className="mt-1 flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-[#E6E8EC] bg-[#FAFAFB] px-3 py-4 text-xs text-slate-600 hover:border-[#1677FF] hover:text-[#1677FF] dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-300">
-                        <Upload className="h-4 w-4" />
-                        <span className="truncate">
-                          {proofFile ? proofFile.name : 'Pilih file bukti transfer'}
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/*,application/pdf,.heic,.heif"
-                          onChange={(e) => setProofFile(e.target.files?.[0] ?? null)}
-                          className="hidden"
-                        />
-                      </label>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/*,application/pdf,.heic,.heif"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0] ?? null;
+                          setProofFile(file);
+                          e.target.value = '';
+                        }}
+                        className="hidden"
+                      />
+
+                      {proofFile ? (
+                        <div className="mt-1 flex items-center justify-between gap-3 rounded-lg border border-[#E6E8EC] bg-[#FAFAFB] p-2.5 dark:border-slate-700 dark:bg-slate-800/60">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            {proofPreviewUrl ? (
+                              <img
+                                src={proofPreviewUrl}
+                                alt="Pratinjau Bukti"
+                                className="h-12 w-12 shrink-0 rounded-md border border-[#E6E8EC] object-cover dark:border-slate-700"
+                              />
+                            ) : (
+                              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md border border-[#E6E8EC] bg-white text-slate-500 dark:border-slate-700 dark:bg-slate-800">
+                                <FileText className="h-6 w-6 text-[#1677FF]" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-semibold text-[#1D2129] dark:text-white">
+                                {proofFile.name}
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                {(proofFile.size / 1024).toFixed(1)} KB
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => fileInputRef.current?.click()}
+                              className="rounded-md border border-[#E6E8EC] bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-[#F5F6F8] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                            >
+                              Ganti
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setProofFile(null)}
+                              className="rounded-md p-1 text-[#FF4D4F] hover:bg-red-50 dark:hover:bg-red-950/30"
+                              aria-label="Hapus file bukti"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="mt-1 flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-[#E6E8EC] bg-[#FAFAFB] px-3 py-4 text-xs text-slate-600 transition-colors hover:border-[#1677FF] hover:text-[#1677FF] dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-300"
+                        >
+                          <Upload className="h-4 w-4" />
+                          <span>Pilih file bukti transfer (klik di sini)</span>
+                        </button>
+                      )}
                     </div>
 
                     <div>

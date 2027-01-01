@@ -489,9 +489,15 @@ async function startServer(): Promise<void> {
 
   app.get('/api/public/invoices/:invoiceNumber', async (req: Request, res: Response) => {
     try {
-      const invoiceNumber = String(req.params.invoiceNumber || '');
+      const invoiceNumber = String(req.params.invoiceNumber || '').trim();
       const phoneQuery = String(req.query.phone || '').trim();
-      const order = await store.findInvoicePublic(invoiceNumber);
+      let order = await store.findInvoicePublic(invoiceNumber);
+      if (!order) {
+        const salesInvOnly = await store.findSalesInvoicePublic(invoiceNumber);
+        if (salesInvOnly?.linkedOrderId) {
+          order = await store.getOrderById(salesInvOnly.linkedOrderId);
+        }
+      }
       if (!order) {
         res.status(404).json({ error: 'Nomor invoice tidak ditemukan.' });
         return;
@@ -503,7 +509,9 @@ async function startServer(): Promise<void> {
         actorUser &&
         (actorUser.id === order.clientUserId ||
           actorUser.id === order.partnerId ||
-          actorUser.email.toLowerCase() === order.clientEmail.toLowerCase());
+          actorUser.email.toLowerCase() === order.clientEmail.toLowerCase() ||
+          (Boolean(actorUser.phone) &&
+            normalizeIndoPhone(actorUser.phone) === normalizeIndoPhone(order.clientPhone)));
       const phoneMatches =
         phoneQuery.length >= 6 &&
         normalizeIndoPhone(phoneQuery) === normalizeIndoPhone(order.clientPhone);
@@ -553,21 +561,34 @@ async function startServer(): Promise<void> {
     upload.single('file'),
     async (req: Request, res: Response) => {
       try {
-        const orderId = String(req.params.id || '');
-        const order = await store.getOrderById(orderId);
+        const orderId = String(req.params.id || '').trim();
+        let order = await store.getOrderById(orderId);
+        if (!order) {
+          order = await store.findInvoicePublic(orderId);
+        }
+        if (!order) {
+          const salesInvOnly = await store.findSalesInvoicePublic(orderId);
+          if (salesInvOnly?.linkedOrderId) {
+            order = await store.getOrderById(salesInvOnly.linkedOrderId);
+          }
+        }
         if (!order) {
           res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
           return;
         }
 
         const actorUser = await resolveOptionalUser(req);
-        const verifyPhone = String(req.body?.clientPhone || '').trim();
+        const verifyPhone = String(
+          req.body?.clientPhone || actorUser?.phone || '',
+        ).trim();
         const isStaff = actorUser && (actorUser.role === 'super_admin' || actorUser.role === 'admin');
         const isOwner =
           actorUser &&
           (actorUser.id === order.clientUserId ||
             actorUser.id === order.partnerId ||
-            actorUser.email.toLowerCase() === order.clientEmail.toLowerCase());
+            actorUser.email.toLowerCase() === order.clientEmail.toLowerCase() ||
+            (Boolean(actorUser.phone) &&
+              normalizeIndoPhone(actorUser.phone) === normalizeIndoPhone(order.clientPhone)));
         const phoneMatches =
           verifyPhone.length >= 6 &&
           normalizeIndoPhone(verifyPhone) === normalizeIndoPhone(order.clientPhone);
