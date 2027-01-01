@@ -107,7 +107,11 @@ function resolvePublicBaseUrl(req?: Request): string {
   const configured =
     process.env.PUBLIC_APP_URL?.trim() || process.env.APP_URL?.trim();
   if (configured) {
-    return configured.replace(/\/+$/, '');
+    let clean = configured.replace(/^['"]+|['"]+$/g, '').replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(clean)) {
+      clean = `https://${clean}`;
+    }
+    return clean;
   }
   if (req) {
     const rawHost =
@@ -689,7 +693,10 @@ async function startServer(): Promise<void> {
 
         res.json({ order: updated, payment: pendingPayment });
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Gagal mengunggah bukti pembayaran.';
+        let message = err instanceof Error ? err.message : 'Gagal mengunggah bukti pembayaran.';
+        if (message.includes('Invalid URL')) {
+          message = 'Format URL penyimpanan storage tidak valid. Mohon periksa variabel lingkungan R2/Supabase di dashboard.';
+        }
         res.status(400).json({ error: message });
       }
     },
@@ -2251,7 +2258,10 @@ async function startServer(): Promise<void> {
           fallbackUsed: uploaded.fallbackUsed,
         });
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Gagal mengunggah media.';
+        let message = err instanceof Error ? err.message : 'Gagal mengunggah media.';
+        if (message.includes('Invalid URL')) {
+          message = 'Format URL penyimpanan storage tidak valid. Mohon periksa variabel lingkungan R2/Supabase di dashboard.';
+        }
         res.status(400).json({ error: message });
       }
     },

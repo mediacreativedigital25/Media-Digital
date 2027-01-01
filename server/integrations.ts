@@ -13,14 +13,61 @@ function ensureUploadsDir(): void {
   }
 }
 
+export function sanitizeEndpointUrl(raw?: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  let cleaned = raw.trim().replace(/^['"]+|['"]+$/g, '');
+  if (!cleaned) return null;
+  if (!/^https?:\/\//i.test(cleaned)) {
+    cleaned = `https://${cleaned}`;
+  }
+  try {
+    const u = new URL(cleaned);
+    return u.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizePublicBaseUrl(raw?: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  let cleaned = raw.trim().replace(/^['"]+|['"]+$/g, '');
+  if (!cleaned) return null;
+  if (!/^https?:\/\//i.test(cleaned)) {
+    cleaned = `https://${cleaned}`;
+  }
+  try {
+    const u = new URL(cleaned);
+    const pathPart = u.pathname.replace(/\/+$/, '');
+    return pathPart && pathPart !== '/' ? `${u.origin}${pathPart}` : u.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizeSupabaseUrl(raw?: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  let cleaned = raw.trim().replace(/^['"]+|['"]+$/g, '');
+  if (!cleaned) return null;
+  if (!/^https?:\/\//i.test(cleaned)) {
+    cleaned = `https://${cleaned}`;
+  }
+  try {
+    const u = new URL(cleaned);
+    return u.origin;
+  } catch {
+    return null;
+  }
+}
+
 export function isSupabaseConfigured(): boolean {
+  const url = sanitizeSupabaseUrl(process.env.SUPABASE_URL);
   return Boolean(
-    process.env.SUPABASE_URL?.trim() && process.env.SUPABASE_SERVICE_ROLE_KEY?.trim(),
+    url && process.env.SUPABASE_SERVICE_ROLE_KEY?.trim(),
   );
 }
 
 export function getSupabaseStorageBucket(): string {
-  const configured = process.env.SUPABASE_STORAGE_BUCKET?.trim();
+  const configured = process.env.SUPABASE_STORAGE_BUCKET?.trim().replace(/^['"]+|['"]+$/g, '');
   return configured || 'mcd-media';
 }
 
@@ -36,8 +83,9 @@ export function isRequireSupabase(): boolean {
 }
 
 export function isR2Configured(): boolean {
+  const endpoint = sanitizeEndpointUrl(process.env.R2_ENDPOINT);
   return Boolean(
-    process.env.R2_ENDPOINT?.trim() &&
+    endpoint &&
       process.env.R2_ACCESS_KEY_ID?.trim() &&
       process.env.R2_SECRET_ACCESS_KEY?.trim() &&
       process.env.R2_BUCKET?.trim(),
@@ -195,11 +243,11 @@ export async function uploadRawBufferToCloud(params: {
   storageProvider: 'r2' | 'supabase_storage';
 } | null> {
   if (isR2Configured()) {
-    const endpoint = process.env.R2_ENDPOINT!.trim();
-    const bucket = process.env.R2_BUCKET!.trim();
-    const accessKeyId = process.env.R2_ACCESS_KEY_ID!.trim();
-    const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY!.trim();
-    const publicBase = process.env.R2_PUBLIC_URL?.trim().replace(/\/+$/, '');
+    const endpoint = sanitizeEndpointUrl(process.env.R2_ENDPOINT)!;
+    const bucket = process.env.R2_BUCKET!.trim().replace(/^['"]+|['"]+$/g, '');
+    const accessKeyId = process.env.R2_ACCESS_KEY_ID!.trim().replace(/^['"]+|['"]+$/g, '');
+    const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY!.trim().replace(/^['"]+|['"]+$/g, '');
+    const publicBase = sanitizePublicBaseUrl(process.env.R2_PUBLIC_URL);
 
     const s3 = new S3Client({
       region: 'auto',
@@ -218,7 +266,7 @@ export async function uploadRawBufferToCloud(params: {
 
     const url = publicBase
       ? `${publicBase}/${params.objectKey}`
-      : `${endpoint.replace(/\/+$/, '')}/${bucket}/${params.objectKey}`;
+      : `${endpoint}/${bucket}/${params.objectKey}`;
 
     return {
       fileName: params.fileName,
@@ -228,9 +276,11 @@ export async function uploadRawBufferToCloud(params: {
   }
 
   if (isSupabaseStorageConfigured()) {
+    const supabaseUrl = sanitizeSupabaseUrl(process.env.SUPABASE_URL)!;
+    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY!.trim().replace(/^['"]+|['"]+$/g, '');
     const supabase = createClient(
-      process.env.SUPABASE_URL!.trim(),
-      process.env.SUPABASE_SERVICE_ROLE_KEY!.trim(),
+      supabaseUrl,
+      serviceRoleKey,
       { auth: { persistSession: false } },
     );
     const bucket = getSupabaseStorageBucket();
@@ -295,12 +345,33 @@ export async function uploadMediaFile(params: {
   const safeBase = `${params.scope}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${processed.ext}`;
   const objectKey = `${params.scope}/${safeBase}`;
 
-  const cloudUploaded = await uploadRawBufferToCloud({
-    buffer: processed.buffer,
-    objectKey,
-    fileName: safeBase,
-    mimeType: processed.mimeType,
-  });
+  let cloudUploaded: {
+    fileName: string;
+    url: string;
+    storageProvider: 'r2' | 'supabase_storage';
+  } | null = null;
+
+  try {
+    cloudUploaded = await uploadRawBufferToCloud({
+      buffer: processed.buffer,
+      objectKey,
+      fileName: safeBase,
+      mimeType: processed.mimeType,
+    });
+  } catch (cloudErr) {
+    console.error(
+      '[Cloud Storage] Upload failed:',
+      cloudErr instanceof Error ? cloudErr.message : cloudErr,
+    );
+    if (isRequireSupabase()) {
+      const detail =
+        cloudErr instanceof Error ? cloudErr.message : 'Kesalahan koneksi storage cloud';
+      throw new Error(
+        `Mode REQUIRE_SUPABASE aktif: gagal mengunggah media ke cloud (${detail}).`,
+      );
+    }
+    console.warn('[Cloud Storage] Falling back to local disk storage for uploaded media.');
+  }
 
   if (cloudUploaded) {
     return {

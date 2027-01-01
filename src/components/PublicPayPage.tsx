@@ -302,9 +302,11 @@ export function PublicPayPage({
       );
       await runLookup(order.invoiceNumber, effectivePhone, true);
     } catch (err) {
-      setSubmitError(
-        err instanceof Error ? err.message : 'Gagal mengirim bukti pembayaran.',
-      );
+      let msg = err instanceof Error ? err.message : 'Gagal mengirim bukti pembayaran.';
+      if (msg.includes('Invalid URL')) {
+        msg = 'Terjadi kesalahan format URL server storage. Mohon hubungi admin.';
+      }
+      setSubmitError(msg);
     } finally {
       setSubmitting(false);
     }
