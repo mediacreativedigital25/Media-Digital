@@ -1158,6 +1158,34 @@ class StoreRepository {
     return soNumber;
   }
 
+  private generateUniqueSalesInvoiceNumber(dateInput: Date | string): string {
+    const safeDate =
+      dateInput instanceof Date
+        ? Number.isNaN(dateInput.getTime())
+          ? new Date()
+          : dateInput
+        : (() => {
+            const parsed = new Date(`${dateInput}T00:00:00Z`);
+            return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+          })();
+    const ym = `${safeDate.getUTCFullYear()}${String(safeDate.getUTCMonth() + 1).padStart(2, '0')}`;
+    const existing = new Set<string>([
+      ...(this.state.salesInvoices || []).map((inv) => (inv.invoiceNumber || '').trim().toUpperCase()),
+      ...(this.state.orders || []).map((ord) => (ord.invoiceNumber || '').trim().toUpperCase()),
+    ]);
+    let counter =
+      typeof this.state.salesInvoiceCounter === 'number' && this.state.salesInvoiceCounter >= 1
+        ? this.state.salesInvoiceCounter
+        : 1;
+    let invoiceNumber = `IN${ym}${String(counter).padStart(4, '0')}`;
+    while (existing.has(invoiceNumber.toUpperCase())) {
+      counter += 1;
+      invoiceNumber = `IN${ym}${String(counter).padStart(4, '0')}`;
+    }
+    this.state.salesInvoiceCounter = counter + 1;
+    return invoiceNumber;
+  }
+
   private buildSalesRecordsFromOrder(
     order: OrderRecord,
     opts: {
@@ -3187,11 +3215,7 @@ class StoreRepository {
     }
 
     const first = resolvedItems[0];
-    const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
-    const seq = String(this.state.invoiceCounter).padStart(3, '0');
-    this.state.invoiceCounter += 1;
-
-    const invoiceNumber = `${first.bl.invoicePrefix}-${ym}-${seq}`;
+    const invoiceNumber = this.generateUniqueSalesInvoiceNumber(now);
     const matchingClient = this.state.users.find(
       (u) => u.email.toLowerCase() === input.clientEmail.trim().toLowerCase(),
     );
@@ -5308,13 +5332,7 @@ class StoreRepository {
       .slice(0, 10);
     const dueDate = input.dueDate?.trim() || defaultDueDate;
 
-    const ym = `${safeInvDate.getUTCFullYear()}${String(safeInvDate.getUTCMonth() + 1).padStart(2, '0')}`;
-    const counter =
-      typeof this.state.salesInvoiceCounter === 'number' && this.state.salesInvoiceCounter >= 1
-        ? this.state.salesInvoiceCounter
-        : 1;
-    this.state.salesInvoiceCounter = counter + 1;
-    const invoiceNumber = `IN${ym}${String(counter).padStart(4, '0')}`;
+    const invoiceNumber = this.generateUniqueSalesInvoiceNumber(safeInvDate);
 
     const totalCost = so.items.reduce((sum, it) => {
       const prod = this.state.products.find((p) => p.id === it.productId);
