@@ -9,6 +9,7 @@ CLOUDFLARE_WORKER = "true"
 DISABLE_SHARP = "true"
 REQUIRE_SUPABASE = "true"
 SUPABASE_STORAGE_BUCKET = "mcd-media"
+PUBLIC_APP_URL = "https://mediacreativedigital.id"
 
 [alias]
 sharp = "./server/worker-shims/sharp.ts"

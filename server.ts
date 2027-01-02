@@ -150,12 +150,15 @@ function resolvePublicBaseUrl(req?: Request): string {
       (typeof req.headers['x-forwarded-proto'] === 'string'
         ? req.headers['x-forwarded-proto'].split(',')[0]?.trim()
         : undefined) || req.protocol;
-    if (
-      rawHost &&
-      !rawHost.startsWith('localhost') &&
-      !rawHost.startsWith('127.0.0.1') &&
-      !rawHost.startsWith('0.0.0.0')
-    ) {
+    const rawHostLower = (rawHost || '').toLowerCase();
+    const isLocalHost =
+      rawHostLower.startsWith('localhost') ||
+      rawHostLower.startsWith('127.0.0.1') ||
+      rawHostLower.startsWith('0.0.0.0');
+    const isApiOnlyHost =
+      rawHostLower.includes('.workers.dev') ||
+      rawHostLower.includes('.railway.app');
+    if (rawHost && !isLocalHost && !isApiOnlyHost) {
       const proto = rawProto === 'http' || rawProto === 'https' ? rawProto : 'https';
       return `${proto}://${rawHost}`.replace(/\/+$/, '');
     }
