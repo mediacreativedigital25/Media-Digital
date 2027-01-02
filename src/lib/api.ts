@@ -73,6 +73,18 @@ export function isSafeMediaUrl(url?: string): boolean {
   }
 }
 
+export class ApiError extends Error {
+  status: number;
+  retryAfterSeconds?: number;
+
+  constructor(message: string, status: number, retryAfterSeconds?: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit & { token?: string | null } = {},
@@ -100,17 +112,30 @@ export async function apiFetch<T>(
   });
 
   const rawText = await res.text();
-  let data: (T & { error?: string }) | null = null;
+  let data: (T & { error?: string; retryAfterSeconds?: number }) | null = null;
   if (rawText) {
     try {
-      data = JSON.parse(rawText) as T & { error?: string };
+      data = JSON.parse(rawText) as T & { error?: string; retryAfterSeconds?: number };
     } catch {
       data = null;
     }
   }
 
   if (!res.ok) {
-    throw new Error(data?.error || `Permintaan gagal (${res.status}).`);
+    const headerRetry = Number(res.headers.get('Retry-After'));
+    const bodyRetry =
+      typeof data?.retryAfterSeconds === 'number' ? data.retryAfterSeconds : undefined;
+    const retryAfterSeconds =
+      bodyRetry && bodyRetry > 0
+        ? Math.ceil(bodyRetry)
+        : Number.isFinite(headerRetry) && headerRetry > 0
+        ? Math.ceil(headerRetry)
+        : undefined;
+    throw new ApiError(
+      data?.error || `Permintaan gagal (${res.status}).`,
+      res.status,
+      retryAfterSeconds,
+    );
   }
 
   if (res.status !== 204 && !data) {

@@ -128,12 +128,6 @@ const PEMBAYARAN_SUBITEMS: NavItem[] = [
     roles: ['super_admin', 'admin'],
     icon: Banknote,
   },
-  {
-    id: 'partner_group_commissions',
-    label: 'Komisi Partner Grup',
-    roles: ['super_admin', 'admin', 'partner_group', 'partner'],
-    icon: Wallet,
-  },
 ];
 
 const PRODUK_SUBITEMS: NavItem[] = [
@@ -193,6 +187,12 @@ const KEUANGAN_SUBITEMS: NavItem[] = [
     label: 'Komisi Partner',
     roles: ['super_admin', 'admin', 'partner_group', 'partner'],
     icon: Coins,
+  },
+  {
+    id: 'partner_group_commissions',
+    label: 'Komisi Partner Grup',
+    roles: ['super_admin', 'admin', 'partner_group', 'partner'],
+    icon: Wallet,
   },
   {
     id: 'finance',
@@ -282,11 +282,7 @@ const PENJUALAN_IDS = new Set<PortalSection>([
   'vouchers',
 ]);
 
-const PEMBAYARAN_IDS = new Set<PortalSection>([
-  'billing_list',
-  'receive_payment',
-  'partner_group_commissions',
-]);
+const PEMBAYARAN_IDS = new Set<PortalSection>(['billing_list', 'receive_payment']);
 const PRODUK_IDS = new Set<PortalSection>(['business_lines', 'products', 'product_categories']);
 const KEUANGAN_IDS = new Set<PortalSection>([
   'finance',
@@ -296,6 +292,7 @@ const KEUANGAN_IDS = new Set<PortalSection>([
   'cash_bank',
   'cash_transactions',
   'commissions',
+  'partner_group_commissions',
 ]);
 const LAPORAN_IDS = new Set<PortalSection>([
   'sales_report',

@@ -72,16 +72,24 @@ const AUTH_TOKEN_STORAGE_KEY = 'mcd_auth_token';
 
 function readStoredAuthToken(): string | null {
   try {
-    const val = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
-    return val && val.trim() ? val.trim() : null;
+    const persistent = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    if (persistent && persistent.trim()) return persistent.trim();
+    const session = window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    return session && session.trim() ? session.trim() : null;
   } catch {
     return null;
   }
 }
 
-function saveStoredAuthToken(token: string): void {
+function saveStoredAuthToken(token: string, rememberMe = true): void {
   try {
-    window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+    if (rememberMe) {
+      window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+      window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+      window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    }
   } catch {
     // ignore storage quota / privacy mode errors
   }
@@ -90,6 +98,7 @@ function saveStoredAuthToken(token: string): void {
 function clearStoredAuthToken(): void {
   try {
     window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
   } catch {
     // ignore storage errors
   }
@@ -1202,8 +1211,8 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function handleAuthenticated(token: string, user: PublicUser) {
-    saveStoredAuthToken(token);
+  function handleAuthenticated(token: string, user: PublicUser, rememberMe = true) {
+    saveStoredAuthToken(token, rememberMe);
     setAuthToken(token);
     setCurrentUser(user);
     setAuthNotice('');
@@ -1225,8 +1234,8 @@ export default function App() {
     void refreshPortalData(token, user);
   }
 
-  function handleInlineAuthenticated(token: string, user: PublicUser) {
-    saveStoredAuthToken(token);
+  function handleInlineAuthenticated(token: string, user: PublicUser, rememberMe = true) {
+    saveStoredAuthToken(token, rememberMe);
     setAuthToken(token);
     setCurrentUser(user);
     setAuthNotice('');
@@ -1296,6 +1305,15 @@ export default function App() {
   );
 
   function handleLogout() {
+    const tokenToRevoke = authToken || readStoredAuthToken();
+    if (tokenToRevoke) {
+      void apiFetch<{ ok: boolean }>('/api/auth/logout', {
+        method: 'POST',
+        token: tokenToRevoke,
+      }).catch(() => {
+        // ignore network errors during logout cleanup
+      });
+    }
     clearStoredAuthToken();
     pendingPortalNavRef.current = null;
     setAuthNotice('');

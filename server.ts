@@ -20,10 +20,19 @@ import type {
 } from './src/types/domain.ts';
 import {
   type AuthenticatedRequest,
+  checkLoginRateLimit,
+  clearLoginFailures,
+  consumeForgotPasswordRateLimit,
   createAuthMiddleware,
+  createPasswordResetOtp,
+  extractClientIp,
   isSessionSecretConfigured,
+  recordLoginFailure,
   requireRole,
+  revokeAllUserSessions,
+  revokeSessionToken,
   signSessionToken,
+  verifyAndConsumePasswordResetOtp,
   verifySessionToken,
 } from './server/auth.ts';
 import {
@@ -399,6 +408,7 @@ async function startServer(): Promise<void> {
   }
 
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
   app.use((req: Request, res: Response, next: express.NextFunction) => {
     const origin = req.headers.origin;
@@ -816,22 +826,177 @@ async function startServer(): Promise<void> {
 
   app.post('/api/auth/login', async (req: Request, res: Response) => {
     try {
-      const body = req.body as { email?: string; password?: string };
-      if (!body.email?.trim() || !body.password) {
+      const body = req.body as {
+        email?: string;
+        password?: string;
+        rememberMe?: boolean;
+      };
+      const cleanEmail = body.email?.trim().toLowerCase() || '';
+      if (!cleanEmail || !body.password) {
         res.status(400).json({ error: 'Email dan kata sandi wajib diisi.' });
         return;
       }
 
-      const user = await store.authenticateUser(body.email, body.password);
-      if (!user) {
-        res.status(401).json({ error: 'Email atau kata sandi tidak sesuai.' });
+      const clientIp = extractClientIp(req);
+      const limit = checkLoginRateLimit(clientIp, cleanEmail);
+      if (!limit.allowed) {
+        res.setHeader('Retry-After', String(limit.retryAfterSeconds));
+        res.status(429).json({
+          error: 'Terlalu banyak percobaan login gagal. Silakan tunggu beberapa saat lalu coba lagi.',
+          retryAfterSeconds: limit.retryAfterSeconds,
+        });
         return;
       }
 
-      const token = signSessionToken(user);
-      res.json({ token, user });
+      const user = await store.authenticateUser(cleanEmail, body.password);
+      if (!user) {
+        const failure = recordLoginFailure(clientIp, cleanEmail);
+        if (failure.locked) {
+          res.setHeader('Retry-After', String(failure.retryAfterSeconds));
+          res.status(429).json({
+            error: 'Terlalu banyak percobaan login gagal. Akses login dikunci sementara.',
+            retryAfterSeconds: failure.retryAfterSeconds,
+          });
+          return;
+        }
+        const hint =
+          failure.remainingAttempts <= 2
+            ? ` (sisa percobaan sebelum jeda sementara: ${failure.remainingAttempts})`
+            : '';
+        res.status(401).json({ error: `Email atau kata sandi tidak sesuai.${hint}` });
+        return;
+      }
+
+      clearLoginFailures(clientIp, cleanEmail);
+      const rememberMe = body.rememberMe !== false;
+      const token = signSessionToken(user, { rememberMe });
+      res.json({ token, user, rememberMe });
     } catch {
       res.status(500).json({ error: 'Terjadi kesalahan saat proses login.' });
+    }
+  });
+
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      revokeSessionToken(authHeader.slice(7).trim());
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/forgot-password', async (req: Request, res: Response) => {
+    const UNIFORM_MESSAGE =
+      'Jika email terdaftar dan memiliki nomor WhatsApp aktif, kode verifikasi 6 digit telah dikirim melalui WhatsApp.';
+    try {
+      const body = req.body as { email?: string };
+      const cleanEmail = body.email?.trim().toLowerCase() || '';
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+        res.status(400).json({ error: 'Masukkan alamat email yang valid.' });
+        return;
+      }
+
+      const clientIp = extractClientIp(req);
+      const rate = consumeForgotPasswordRateLimit(clientIp, cleanEmail);
+      if (!rate.ipAllowed) {
+        res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+        res.status(429).json({
+          error: 'Terlalu banyak permintaan reset kata sandi. Silakan tunggu beberapa saat.',
+          retryAfterSeconds: rate.retryAfterSeconds,
+        });
+        return;
+      }
+
+      if (rate.shouldDispatch) {
+        const user = await store.findUserForPasswordReset(cleanEmail);
+        if (user) {
+          const otpCode = createPasswordResetOtp(user.id, user.email);
+          const waMessage = [
+            `*RESET KATA SANDI*`,
+            ``,
+            `Halo *${user.name}*,`,
+            `Kami menerima permintaan untuk mengatur ulang kata sandi akun Anda.`,
+            ``,
+            `Kode Verifikasi OTP: *${otpCode}*`,
+            `Berlaku selama: *10 menit*`,
+            ``,
+            `Demi keamanan akun, jangan bagikan kode ini kepada siapa pun. Abaikan pesan ini jika Anda tidak merasa meminta reset kata sandi.`,
+          ].join('\n');
+
+          const waRes = await dispatchFonnteWhatsApp({
+            phone: user.phone,
+            message: waMessage,
+          });
+
+          // Store redacted notification log (never persist raw OTP in logs/DB)
+          await store.addNotificationLog({
+            recipientPhone: user.phone,
+            recipientName: user.name,
+            eventType: 'manual_test',
+            invoiceNumber: 'RESET-OTP',
+            message: 'Kode verifikasi reset kata sandi (6 digit) telah diproses untuk pengiriman WhatsApp (berlaku 10 menit).',
+            deliveryMode: waRes.deliveryMode,
+            status: waRes.status,
+            providerResponse: waRes.providerResponse,
+          });
+        }
+      }
+
+      res.json({
+        ok: true,
+        message: UNIFORM_MESSAGE,
+        resendCooldownSeconds: Math.max(15, rate.retryAfterSeconds),
+      });
+    } catch {
+      res.status(500).json({ error: 'Gagal memproses permintaan reset kata sandi.' });
+    }
+  });
+
+  app.post('/api/auth/reset-password', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        email?: string;
+        code?: string;
+        newPassword?: string;
+      };
+      const cleanEmail = body.email?.trim().toLowerCase() || '';
+      const cleanCode = (body.code || '').replace(/\D/g, '');
+      const newPassword = body.newPassword || '';
+
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+        res.status(400).json({ error: 'Alamat email tidak valid.' });
+        return;
+      }
+      if (cleanCode.length !== 6) {
+        res.status(400).json({ error: 'Kode verifikasi harus terdiri dari 6 digit angka.' });
+        return;
+      }
+      if (newPassword.length < 6) {
+        res.status(400).json({ error: 'Kata sandi baru minimal terdiri dari 6 karakter.' });
+        return;
+      }
+
+      const clientIp = extractClientIp(req);
+      const otpCheck = verifyAndConsumePasswordResetOtp(cleanEmail, cleanCode);
+      if (!otpCheck.ok) {
+        res.status(400).json({ error: otpCheck.error });
+        return;
+      }
+
+      const updated = await store.resetUserPasswordById(otpCheck.userId, newPassword);
+      if (!updated) {
+        res.status(400).json({ error: 'Akun pengguna tidak ditemukan atau tidak aktif.' });
+        return;
+      }
+
+      revokeAllUserSessions(otpCheck.userId);
+      clearLoginFailures(clientIp, cleanEmail);
+
+      res.json({
+        ok: true,
+        message: 'Kata sandi berhasil diperbarui. Silakan masuk dengan kata sandi baru Anda.',
+      });
+    } catch {
+      res.status(500).json({ error: 'Gagal menyimpan kata sandi baru.' });
     }
   });
 

@@ -2090,6 +2090,37 @@ class StoreRepository {
     return this.toPublicUser(client);
   }
 
+  public async findUserForPasswordReset(email: string): Promise<{
+    id: string;
+    name: string;
+    email: string;
+    phone: string;
+  } | null> {
+    await this.init();
+    const cleanEmail = email.trim().toLowerCase();
+    const user = this.state.users.find(
+      (u) => u.email.toLowerCase() === cleanEmail && u.isActive,
+    );
+    if (!user) return null;
+    const phoneDigits = (user.phone || '').replace(/\D/g, '');
+    if (phoneDigits.length < 9) return null;
+    return {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      phone: user.phone,
+    };
+  }
+
+  public async resetUserPasswordById(userId: string, newPassword: string): Promise<boolean> {
+    await this.init();
+    const user = this.state.users.find((u) => u.id === userId && u.isActive);
+    if (!user) return false;
+    user.passwordHash = hashPassword(newPassword);
+    await this.persist();
+    return true;
+  }
+
   private sanitizeAddress(addr?: Partial<UserAddress>): UserAddress | undefined {
     if (!addr) return undefined;
     return {
