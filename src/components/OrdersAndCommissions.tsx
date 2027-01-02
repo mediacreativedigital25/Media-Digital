@@ -260,7 +260,8 @@ export function OrdersAndCommissions({
         />
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {currentUser.role === 'partner' && currentUser.partnerCode ? (
+          {(currentUser.role === 'partner' || currentUser.role === 'partner_group') &&
+          currentUser.partnerCode ? (
             <button
               type="button"
               onClick={() => {
@@ -325,6 +326,12 @@ export function OrdersAndCommissions({
                         <div className="font-mono-tabular text-[11px] text-slate-400">
                           {c.partnerCode}
                         </div>
+                        {c.resellerName && (
+                          <div className="text-[11px] font-medium text-[#1677FF] dark:text-blue-400">
+                            Reseller: {c.resellerName}
+                            {c.resellerCode ? ` (${c.resellerCode})` : ''}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <div className="font-mono-tabular font-medium">{c.invoiceNumber}</div>
@@ -418,7 +425,7 @@ export function OrdersAndCommissions({
       />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        {isStaff || currentUser.role === 'partner' ? (
+        {isStaff || currentUser.role === 'partner' || currentUser.role === 'partner_group' ? (
           <button
             type="button"
             onClick={() => {
@@ -492,7 +499,14 @@ export function OrdersAndCommissions({
                     </td>
                     <td className="px-4 py-3 text-slate-500">
                       {order.partnerCode ? (
-                        <span className="font-mono-tabular font-bold">{order.partnerCode}</span>
+                        <div>
+                          <span className="font-mono-tabular font-bold">{order.partnerCode}</span>
+                          {order.resellerName && (
+                            <div className="text-[11px] font-medium text-[#1677FF] dark:text-blue-400">
+                              Reseller: {order.resellerName}
+                            </div>
+                          )}
+                        </div>
                       ) : (
                         'Reguler'
                       )}
@@ -699,7 +713,7 @@ export function OrdersAndCommissions({
           <div className="w-full max-w-lg rounded-xl border border-[#E6E8EC] bg-white p-6 shadow-xl dark:border-slate-700 dark:bg-slate-900">
             <div className="flex items-center justify-between border-b border-[#E6E8EC] pb-3 dark:border-slate-800">
               <h3 className="font-display text-base font-semibold">
-                {currentUser.role === 'partner'
+                {currentUser.role === 'partner' || currentUser.role === 'partner_group'
                   ? 'Input Order Klien (Partner)'
                   : 'Buat Order & Invoice Baru'}
               </h3>

@@ -315,7 +315,7 @@ export function FinancialReportSection({
     let pendingExpenseCount = 0;
 
     for (const tx of expenseTransactions) {
-      if (tx.status === 'rejected') continue;
+      if (tx.status === 'rejected' || tx.sourceCommissionPayoutId) continue;
       for (const item of tx.items) {
         if (lineFilter !== 'all' && item.businessLineKey !== lineFilter) continue;
         if (

@@ -247,7 +247,7 @@ export function SalesReportSection({
             Laporan Penjualan
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            {currentUser.role === 'partner'
+            {currentUser.role === 'partner' || currentUser.role === 'partner_group'
               ? 'Rekapitulasi transaksi penjualan, faktur, dan status pembayaran atas referral partner Anda.'
               : 'Rekapitulasi transaksi penjualan, omzet, piutang tagihan, dan rincian faktur/order.'}
           </p>

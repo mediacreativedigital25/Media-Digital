@@ -47,7 +47,7 @@ export function PartnerClientDashboard({
 }: PartnerClientDashboardProps) {
   const [copiedCode, setCopiedCode] = useState(false);
 
-  const isPartner = user.role === 'partner';
+  const isPartner = user.role === 'partner' || user.role === 'partner_group';
   const totalOrders = orders.length;
   const paidOrders = orders.filter((o) => o.paymentStatus === 'paid').length;
   const pendingPayOrders = orders.filter((o) => o.paymentStatus !== 'paid').length;

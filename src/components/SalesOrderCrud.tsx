@@ -76,6 +76,7 @@ const SO_STATUS_COLORS: Record<SalesOrderStatus, string> = {
 const USER_ROLE_LABELS: Record<UserRole, string> = {
   super_admin: 'Super Admin',
   admin: 'Admin',
+  partner_group: 'Partner Grup',
   partner: 'Partner',
   client: 'Client',
 };
@@ -261,7 +262,11 @@ export function SalesOrderCrud({
     setCustomerEmail('');
     setCustomerPhone('');
     setCustomerAddress('');
-    setPartnerCode(currentUser.role === 'partner' ? currentUser.partnerCode || '' : '');
+    setPartnerCode(
+      currentUser.role === 'partner' || currentUser.role === 'partner_group'
+        ? currentUser.partnerCode || ''
+        : '',
+    );
     setStatus('pending');
     setDiscountAmount(0);
     setNotes('');
@@ -533,7 +538,9 @@ export function SalesOrderCrud({
         customerEmail,
         customerPhone,
         partnerCode:
-          currentUser.role === 'partner' ? currentUser.partnerCode : partnerCode || undefined,
+          currentUser.role === 'partner' || currentUser.role === 'partner_group'
+            ? currentUser.partnerCode
+            : partnerCode || undefined,
         voucherCode: !editingSo && appliedSoVoucher ? appliedSoVoucher.code : undefined,
         items: items.map((it) => ({
           productId: it.productId,
@@ -726,7 +733,7 @@ export function SalesOrderCrud({
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Kode Partner (Opsional)
                 </label>
-                {currentUser.role === 'partner' ? (
+                {currentUser.role === 'partner' || currentUser.role === 'partner_group' ? (
                   <input
                     type="text"
                     readOnly
@@ -1086,7 +1093,8 @@ export function SalesOrderCrud({
                         appliedSoVoucher && !editingSo
                           ? Math.min(
                               draftSubtotal,
-                              currentUser.role === 'partner'
+                              currentUser.role === 'partner' ||
+                              currentUser.role === 'partner_group'
                                 ? discountAmount + appliedSoVoucher.discountAmount
                                 : appliedSoVoucher.discountAmount || discountAmount,
                             )
@@ -1203,7 +1211,8 @@ export function SalesOrderCrud({
                             (appliedSoVoucher && !editingSo
                               ? Math.min(
                                   draftSubtotal,
-                                  currentUser.role === 'partner'
+                                  currentUser.role === 'partner' ||
+                                  currentUser.role === 'partner_group'
                                     ? discountAmount + appliedSoVoucher.discountAmount
                                     : appliedSoVoucher.discountAmount || discountAmount,
                                 )
@@ -1294,6 +1303,7 @@ export function SalesOrderCrud({
                   <option value="all">Semua Role</option>
                   <option value="client">Client</option>
                   <option value="partner">Partner</option>
+                  <option value="partner_group">Partner Grup</option>
                   <option value="admin">Admin</option>
                   <option value="super_admin">Super Admin</option>
                 </select>
@@ -1646,6 +1656,15 @@ export function SalesOrderCrud({
                     : 'Penjualan Reguler'}
                 </span>
               </div>
+              {detailSo.resellerName && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Reseller Penginput</span>
+                  <span className="font-medium text-[#1677FF] dark:text-blue-400">
+                    {detailSo.resellerName}
+                    {detailSo.resellerCode ? ` (${detailSo.resellerCode})` : ''}
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-400">Source</span>
                 <span className="inline-flex items-center gap-1.5 text-right font-medium text-slate-700 dark:text-slate-200">
@@ -2058,6 +2077,12 @@ export function SalesOrderCrud({
                           <div className="mt-0.5 text-[11px] font-medium text-[#1677FF] dark:text-blue-400">
                             Mempelai: {so.clientName}
                             {so.wpPostId ? ` · WP #${so.wpPostId}` : ''}
+                          </div>
+                        )}
+                        {so.resellerName && (
+                          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                            Reseller: {so.resellerName}
+                            {so.resellerCode ? ` (${so.resellerCode})` : ''}
                           </div>
                         )}
                       </td>

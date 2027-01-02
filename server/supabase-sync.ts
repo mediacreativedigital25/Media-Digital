@@ -7,7 +7,9 @@ import type {
   BusinessSettings,
   CashBankAccount,
   CashBankAccountType,
+  CommissionPayoutRequest,
   CommissionRecord,
+  CommissionSavingMode,
   CommissionStatus,
   CostCategory,
   CostEntry,
@@ -60,6 +62,7 @@ export interface StoreState {
   expenseActivities?: ExpenseActivityRecord[];
   expenseTransactions: ExpenseTransaction[];
   commissions: CommissionRecord[];
+  commissionPayouts?: CommissionPayoutRequest[];
   salesTargets: SalesTarget[];
   media: MediaAsset[];
   notifications: NotificationLog[];
@@ -202,6 +205,17 @@ async function upsertInChunks(
         continue;
       }
 
+      if (table === 'mcd_users' && error.code === '23514') {
+        const hasPartnerGroup = chunk.some((r) => r.role === 'partner_group');
+        if (hasPartnerGroup) {
+          console.warn(
+            `[Supabase upsert mcd_users] Constraint role Supabase belum mendukung 'partner_group' (23514). Disimpan sementara sebagai 'partner' + metadata mcd_app_settings.`,
+          );
+          chunk = chunk.map((r) => (r.role === 'partner_group' ? { ...r, role: 'partner' } : r));
+          continue;
+        }
+      }
+
       assertNoError(error, `upsert ${table}`);
     }
   }
@@ -306,6 +320,10 @@ function mapUserToRow(u: StoredUser): Record<string, unknown> {
     market_discounts: u.marketDiscounts ?? null,
     partner_code: u.partnerCode || null,
     commission_rate_pct: u.commissionRatePct ?? null,
+    is_group_leader: Boolean(u.isGroupLeader),
+    parent_partner_code: u.parentPartnerCode || null,
+    parent_partner_id: u.parentPartnerId || null,
+    reseller_cashback_pct: toNum(u.resellerCashbackPct, 0),
     password_hash: u.passwordHash ?? '',
     is_active: Boolean(u.isActive),
     created_at: u.createdAt || new Date().toISOString(),
@@ -349,6 +367,9 @@ function mapOrderToRow(o: OrderRecord): Record<string, unknown> {
     partner_code: o.partnerCode || null,
     partner_id: o.partnerId || null,
     partner_name: o.partnerName || null,
+    reseller_id: o.resellerId || null,
+    reseller_code: o.resellerCode || null,
+    reseller_name: o.resellerName || null,
     quantity: Math.max(1, Math.round(toNum(o.quantity, 1))),
     unit_price: toNum(o.unitPrice, 0),
     discount_amount: toNum(o.discountAmount, 0),
@@ -382,6 +403,9 @@ function mapSalesOrderToRow(so: SalesOrder): Record<string, unknown> {
     partner_code: so.partnerCode || null,
     partner_id: so.partnerId || null,
     partner_name: so.partnerName || null,
+    reseller_id: so.resellerId || null,
+    reseller_code: so.resellerCode || null,
+    reseller_name: so.resellerName || null,
     source: so.source || 'manual',
     client_name: so.clientName || null,
     wp_post_id: so.wpPostId || null,
@@ -419,6 +443,9 @@ function mapSalesInvoiceToRow(inv: SalesInvoice): Record<string, unknown> {
     partner_code: inv.partnerCode || null,
     partner_id: inv.partnerId || null,
     partner_name: inv.partnerName || null,
+    reseller_id: inv.resellerId || null,
+    reseller_code: inv.resellerCode || null,
+    reseller_name: inv.resellerName || null,
     source: inv.source || 'manual',
     client_name: inv.clientName || null,
     wp_post_id: inv.wpPostId || null,
@@ -519,6 +546,9 @@ function mapCommissionToRow(cm: CommissionRecord): Record<string, unknown> {
     partner_id: cm.partnerId,
     partner_name: cm.partnerName ?? '',
     partner_code: cm.partnerCode ?? '',
+    reseller_id: cm.resellerId || null,
+    reseller_code: cm.resellerCode || null,
+    reseller_name: cm.resellerName || null,
     order_id: cm.orderId ?? '',
     invoice_number: cm.invoiceNumber ?? '',
     business_line_name: cm.businessLineName ?? '',
@@ -652,6 +682,10 @@ function rowToUser(r: Record<string, unknown>): StoredUser {
     marketDiscounts: (r.market_discounts as UserMarketDiscountMap | null) ?? undefined,
     partnerCode: toOptStr(r.partner_code),
     commissionRatePct: toOptNum(r.commission_rate_pct),
+    isGroupLeader: Boolean(r.is_group_leader),
+    parentPartnerCode: toOptStr(r.parent_partner_code),
+    parentPartnerId: toOptStr(r.parent_partner_id),
+    resellerCashbackPct: toOptNum(r.reseller_cashback_pct),
     passwordHash: String(r.password_hash ?? ''),
     isActive: Boolean(r.is_active),
     createdAt: String(r.created_at),
@@ -695,6 +729,9 @@ function rowToOrder(r: Record<string, unknown>): OrderRecord {
     partnerCode: toOptStr(r.partner_code),
     partnerId: toOptStr(r.partner_id),
     partnerName: toOptStr(r.partner_name),
+    resellerId: toOptStr(r.reseller_id),
+    resellerCode: toOptStr(r.reseller_code),
+    resellerName: toOptStr(r.reseller_name),
     quantity: toNum(r.quantity, 1),
     unitPrice: toNum(r.unit_price, 0),
     discountAmount: toNum(r.discount_amount, 0),
@@ -728,6 +765,9 @@ function rowToSalesOrder(r: Record<string, unknown>): SalesOrder {
     partnerCode: toOptStr(r.partner_code),
     partnerId: toOptStr(r.partner_id),
     partnerName: toOptStr(r.partner_name),
+    resellerId: toOptStr(r.reseller_id),
+    resellerCode: toOptStr(r.reseller_code),
+    resellerName: toOptStr(r.reseller_name),
     source: (toOptStr(r.source) as 'manual' | 'wordpress' | 'checkout') || 'manual',
     clientName: toOptStr(r.client_name),
     wpPostId: toOptStr(r.wp_post_id),
@@ -765,6 +805,9 @@ function rowToSalesInvoice(r: Record<string, unknown>): SalesInvoice {
     partnerCode: toOptStr(r.partner_code),
     partnerId: toOptStr(r.partner_id),
     partnerName: toOptStr(r.partner_name),
+    resellerId: toOptStr(r.reseller_id),
+    resellerCode: toOptStr(r.reseller_code),
+    resellerName: toOptStr(r.reseller_name),
     source: (toOptStr(r.source) as 'manual' | 'wordpress' | 'checkout') || 'manual',
     clientName: toOptStr(r.client_name),
     wpPostId: toOptStr(r.wp_post_id),
@@ -870,6 +913,9 @@ function rowToCommission(r: Record<string, unknown>): CommissionRecord {
     partnerId: String(r.partner_id),
     partnerName: String(r.partner_name ?? ''),
     partnerCode: String(r.partner_code ?? ''),
+    resellerId: toOptStr(r.reseller_id),
+    resellerCode: toOptStr(r.reseller_code),
+    resellerName: toOptStr(r.reseller_name),
     orderId: String(r.order_id ?? ''),
     invoiceNumber: String(r.invoice_number ?? ''),
     businessLineName: String(r.business_line_name ?? ''),
@@ -990,6 +1036,13 @@ function buildTableSpecs(state: StoreState): TableSpec[] {
       updated_at: new Date().toISOString(),
     });
   }
+  if (Array.isArray(state.commissionPayouts)) {
+    settingsRows.push({
+      key: 'commission_payouts',
+      value: state.commissionPayouts,
+      updated_at: new Date().toISOString(),
+    });
+  }
   if (state.homepageMedia) {
     settingsRows.push({
       key: 'homepage_media',
@@ -1004,6 +1057,94 @@ function buildTableSpecs(state: StoreState): TableSpec[] {
       updated_at: state.businessSettings.updatedAt || new Date().toISOString(),
     });
   }
+  const userGroupMeta: Record<
+    string,
+    {
+      role: UserRole;
+      isGroupLeader?: boolean;
+      parentPartnerCode?: string;
+      parentPartnerId?: string;
+      resellerCashbackPct?: number;
+    }
+  > = {};
+  for (const u of state.users || []) {
+    if (
+      u.role === 'partner_group' ||
+      u.isGroupLeader ||
+      u.parentPartnerCode ||
+      u.parentPartnerId ||
+      (typeof u.resellerCashbackPct === 'number' && u.resellerCashbackPct > 0)
+    ) {
+      userGroupMeta[u.id] = {
+        role: u.role,
+        isGroupLeader: u.isGroupLeader,
+        parentPartnerCode: u.parentPartnerCode,
+        parentPartnerId: u.parentPartnerId,
+        resellerCashbackPct: u.resellerCashbackPct,
+      };
+    }
+  }
+  const resellerOrderMeta: Record<
+    string,
+    {
+      resellerId?: string;
+      resellerCode?: string;
+      resellerName?: string;
+      savingMode?: CommissionSavingMode;
+      payoutRequestId?: string;
+      sourceCommissionPayoutId?: string;
+    }
+  > = {};
+  for (const o of state.orders || []) {
+    if (o.resellerId || o.resellerCode || o.resellerName) {
+      resellerOrderMeta[o.id] = {
+        resellerId: o.resellerId,
+        resellerCode: o.resellerCode,
+        resellerName: o.resellerName,
+      };
+    }
+  }
+  for (const so of state.salesOrders || []) {
+    if (so.resellerId || so.resellerCode || so.resellerName) {
+      resellerOrderMeta[so.id] = {
+        resellerId: so.resellerId,
+        resellerCode: so.resellerCode,
+        resellerName: so.resellerName,
+      };
+    }
+  }
+  for (const inv of state.salesInvoices || []) {
+    if (inv.resellerId || inv.resellerCode || inv.resellerName) {
+      resellerOrderMeta[inv.id] = {
+        resellerId: inv.resellerId,
+        resellerCode: inv.resellerCode,
+        resellerName: inv.resellerName,
+      };
+    }
+  }
+  for (const cm of state.commissions || []) {
+    if (cm.resellerId || cm.resellerCode || cm.resellerName || cm.savingMode || cm.payoutRequestId) {
+      resellerOrderMeta[cm.id] = {
+        resellerId: cm.resellerId,
+        resellerCode: cm.resellerCode,
+        resellerName: cm.resellerName,
+        savingMode: cm.savingMode,
+        payoutRequestId: cm.payoutRequestId,
+      };
+    }
+  }
+  for (const tx of state.expenseTransactions || []) {
+    if (tx.sourceCommissionPayoutId) {
+      resellerOrderMeta[tx.id] = {
+        sourceCommissionPayoutId: tx.sourceCommissionPayoutId,
+      };
+    }
+  }
+  settingsRows.push({
+    key: 'partner_group_meta',
+    value: { users: userGroupMeta, records: resellerOrderMeta },
+    updated_at: new Date().toISOString(),
+  });
 
   return [
     {
@@ -1247,22 +1388,92 @@ export async function loadStateFromSupabaseTables(
       ? (rawVouchers as VoucherRecord[])
       : [];
 
+    const rawCommissionPayouts = settingsMap.get('commission_payouts');
+    const commissionPayouts = Array.isArray(rawCommissionPayouts)
+      ? (rawCommissionPayouts as CommissionPayoutRequest[])
+      : [];
+
+    const rawPartnerGroupMeta = settingsMap.get('partner_group_meta') as
+      | {
+          users?: Record<
+            string,
+            {
+              role?: UserRole;
+              isGroupLeader?: boolean;
+              parentPartnerCode?: string;
+              parentPartnerId?: string;
+              resellerCashbackPct?: number;
+            }
+          >;
+          records?: Record<
+            string,
+            {
+              resellerId?: string;
+              resellerCode?: string;
+              resellerName?: string;
+              savingMode?: CommissionSavingMode;
+              payoutRequestId?: string;
+              sourceCommissionPayoutId?: string;
+            }
+          >;
+        }
+      | undefined;
+
+    const mappedUsers = users.map(rowToUser).map((u) => {
+      const meta = rawPartnerGroupMeta?.users?.[u.id];
+      if (!meta) return u;
+      return {
+        ...u,
+        role: meta.role === 'partner_group' ? 'partner_group' : u.role,
+        isGroupLeader: meta.isGroupLeader ?? u.isGroupLeader,
+        parentPartnerCode: u.parentPartnerCode || meta.parentPartnerCode,
+        parentPartnerId: u.parentPartnerId || meta.parentPartnerId,
+        resellerCashbackPct:
+          typeof u.resellerCashbackPct === 'number' && u.resellerCashbackPct > 0
+            ? u.resellerCashbackPct
+            : meta.resellerCashbackPct ?? u.resellerCashbackPct,
+      };
+    });
+
+    const mergeResellerMeta = <
+      T extends { id: string; resellerId?: string; resellerCode?: string; resellerName?: string },
+    >(
+      item: T,
+    ): T => {
+      const meta = rawPartnerGroupMeta?.records?.[item.id];
+      if (!meta) return item;
+      return {
+        ...item,
+        resellerId: item.resellerId || meta.resellerId,
+        resellerCode: item.resellerCode || meta.resellerCode,
+        resellerName: item.resellerName || meta.resellerName,
+        ...(meta.savingMode ? { savingMode: meta.savingMode } : {}),
+        ...(meta.payoutRequestId ? { payoutRequestId: meta.payoutRequestId } : {}),
+      };
+    };
+
     const loadedState: StoreState = {
       businessLines: businessLines.map(rowToBusinessLine),
       productCategories: productCategories.map(rowToCategory),
       products: products.map(rowToProduct),
-      users: users.map(rowToUser),
-      orders: orders.map(rowToOrder),
-      salesOrders: salesOrders.map(rowToSalesOrder),
-      salesInvoices: salesInvoices.map(rowToSalesInvoice),
+      users: mappedUsers,
+      orders: orders.map(rowToOrder).map(mergeResellerMeta),
+      salesOrders: salesOrders.map(rowToSalesOrder).map(mergeResellerMeta),
+      salesInvoices: salesInvoices.map(rowToSalesInvoice).map(mergeResellerMeta),
       invoicePayments: invoicePayments.map(rowToInvoicePayment),
       cashBankAccounts: cashBankAccounts.map(rowToCashBank),
       costs: costs.map(rowToCost),
       expenseCategories,
       expenseActivities,
       vouchers,
-      expenseTransactions: expenseTransactions.map(rowToExpenseTx),
-      commissions: commissions.map(rowToCommission),
+      expenseTransactions: expenseTransactions.map(rowToExpenseTx).map((tx) => {
+        const meta = rawPartnerGroupMeta?.records?.[tx.id];
+        return meta?.sourceCommissionPayoutId
+          ? { ...tx, sourceCommissionPayoutId: meta.sourceCommissionPayoutId }
+          : tx;
+      }),
+      commissions: commissions.map(rowToCommission).map(mergeResellerMeta),
+      commissionPayouts,
       salesTargets: salesTargets.map(rowToSalesTarget),
       media: media.map(rowToMedia),
       notifications: notifications.map(rowToNotification),

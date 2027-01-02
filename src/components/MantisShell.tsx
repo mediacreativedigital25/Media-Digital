@@ -49,6 +49,7 @@ export type PortalSection =
   | 'vouchers'
   | 'billing_list'
   | 'receive_payment'
+  | 'partner_group_commissions'
   | 'orders'
   | 'products'
   | 'product_categories'
@@ -84,20 +85,20 @@ const PENJUALAN_SUBITEMS: NavItem[] = [
   {
     id: 'sales_order_create',
     label: 'Buat Penjualan',
-    roles: ['super_admin', 'admin', 'partner'],
+    roles: ['super_admin', 'admin', 'partner_group', 'partner'],
     icon: FilePlus2,
     hiddenInSidebar: true,
   },
   {
     id: 'sales_orders',
     label: 'Penjualan (SO)',
-    roles: ['super_admin', 'admin', 'partner'],
+    roles: ['super_admin', 'admin', 'partner_group', 'partner'],
     icon: FileSpreadsheet,
   },
   {
     id: 'invoices',
     label: 'Faktur & Invoice',
-    roles: ['super_admin', 'admin', 'partner', 'client'],
+    roles: ['super_admin', 'admin', 'partner_group', 'partner', 'client'],
     icon: Receipt,
   },
   {
@@ -118,7 +119,7 @@ const PEMBAYARAN_SUBITEMS: NavItem[] = [
   {
     id: 'billing_list',
     label: 'List Tagihan',
-    roles: ['super_admin', 'admin', 'partner', 'client'],
+    roles: ['super_admin', 'admin', 'partner_group', 'partner', 'client'],
     icon: ClipboardList,
   },
   {
@@ -126,6 +127,12 @@ const PEMBAYARAN_SUBITEMS: NavItem[] = [
     label: 'Terima Pembayaran',
     roles: ['super_admin', 'admin'],
     icon: Banknote,
+  },
+  {
+    id: 'partner_group_commissions',
+    label: 'Komisi Partner Grup',
+    roles: ['super_admin', 'admin', 'partner_group', 'partner'],
+    icon: Wallet,
   },
 ];
 
@@ -184,7 +191,7 @@ const KEUANGAN_SUBITEMS: NavItem[] = [
   {
     id: 'commissions',
     label: 'Komisi Partner',
-    roles: ['super_admin', 'admin', 'partner'],
+    roles: ['super_admin', 'admin', 'partner_group', 'partner'],
     icon: Coins,
   },
   {
@@ -199,25 +206,25 @@ const LAPORAN_SUBITEMS: NavItem[] = [
   {
     id: 'sales_report',
     label: 'Laporan Penjualan',
-    roles: ['super_admin', 'admin', 'partner'],
+    roles: ['super_admin', 'admin', 'partner_group', 'partner'],
     icon: FileSpreadsheet,
   },
   {
     id: 'sales_by_line_report',
     label: 'Penjualan per Lini Bisnis',
-    roles: ['super_admin', 'admin', 'partner'],
+    roles: ['super_admin', 'admin', 'partner_group', 'partner'],
     icon: Layers,
   },
   {
     id: 'sold_products_report',
     label: 'Ringkasan Produk Terjual',
-    roles: ['super_admin', 'admin', 'partner'],
+    roles: ['super_admin', 'admin', 'partner_group', 'partner'],
     icon: Package,
   },
   {
     id: 'partner_sales_report',
     label: 'Penjualan Partner',
-    roles: ['super_admin', 'admin', 'partner'],
+    roles: ['super_admin', 'admin', 'partner_group', 'partner'],
     icon: Handshake,
   },
   {
@@ -275,7 +282,11 @@ const PENJUALAN_IDS = new Set<PortalSection>([
   'vouchers',
 ]);
 
-const PEMBAYARAN_IDS = new Set<PortalSection>(['billing_list', 'receive_payment']);
+const PEMBAYARAN_IDS = new Set<PortalSection>([
+  'billing_list',
+  'receive_payment',
+  'partner_group_commissions',
+]);
 const PRODUK_IDS = new Set<PortalSection>(['business_lines', 'products', 'product_categories']);
 const KEUANGAN_IDS = new Set<PortalSection>([
   'finance',
@@ -356,7 +367,7 @@ export function MantisShell({
     {
       id: 'overview',
       label: 'Dashboard',
-      roles: ['super_admin', 'admin', 'partner', 'client'],
+      roles: ['super_admin', 'admin', 'partner_group', 'partner', 'client'],
       icon: LayoutDashboard,
     },
     ...visibleSalesItems,
@@ -917,7 +928,11 @@ export function MantisShell({
                     <button
                       type="button"
                       onClick={() =>
-                        handleNavClick(user.role === 'partner' ? 'commissions' : 'finance')
+                        handleNavClick(
+                          user.role === 'partner' || user.role === 'partner_group'
+                            ? 'commissions'
+                            : 'finance',
+                        )
                       }
                       className="transition-colors hover:text-[#1677FF]"
                     >

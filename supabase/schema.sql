@@ -97,7 +97,7 @@ create table if not exists mcd_users (
   name text not null,
   email text unique not null,
   phone text not null default '',
-  role text not null check (role in ('super_admin', 'admin', 'partner', 'client')),
+  role text not null check (role in ('super_admin', 'admin', 'partner_group', 'partner', 'client')),
   birth_place text,
   birth_date text,
   address jsonb,
@@ -106,6 +106,10 @@ create table if not exists mcd_users (
   market_discounts jsonb,
   partner_code text,
   commission_rate_pct numeric,
+  is_group_leader boolean not null default false,
+  parent_partner_code text,
+  parent_partner_id text,
+  reseller_cashback_pct numeric not null default 0,
   password_hash text not null default '',
   is_active boolean not null default true,
   created_at timestamptz not null default now()
@@ -118,9 +122,16 @@ alter table mcd_users add column if not exists address jsonb;
 alter table mcd_users add column if not exists market_business_line_keys jsonb;
 alter table mcd_users add column if not exists discount_setting jsonb;
 alter table mcd_users add column if not exists market_discounts jsonb;
+alter table mcd_users add column if not exists is_group_leader boolean not null default false;
+alter table mcd_users add column if not exists parent_partner_code text;
+alter table mcd_users add column if not exists parent_partner_id text;
+alter table mcd_users add column if not exists reseller_cashback_pct numeric not null default 0;
+alter table mcd_users drop constraint if exists mcd_users_role_check;
+alter table mcd_users add constraint mcd_users_role_check check (role in ('super_admin', 'admin', 'partner_group', 'partner', 'client'));
 
 create index if not exists idx_mcd_users_role on mcd_users(role);
 create index if not exists idx_mcd_users_partner_code on mcd_users(partner_code);
+create index if not exists idx_mcd_users_parent_partner on mcd_users(parent_partner_id);
 
 -- ----------------------------------------------------------------------------
 -- 5. Rekening Kas & Bank / E-Wallet / QRIS
@@ -184,6 +195,9 @@ alter table mcd_orders add column if not exists payment_method_id text;
 alter table mcd_orders add column if not exists payment_method_name text;
 alter table mcd_orders add column if not exists payment_account_info text;
 alter table mcd_orders add column if not exists payment_qris_url text;
+alter table mcd_orders add column if not exists reseller_id text;
+alter table mcd_orders add column if not exists reseller_code text;
+alter table mcd_orders add column if not exists reseller_name text;
 
 create index if not exists idx_mcd_orders_line on mcd_orders(business_line_key);
 create index if not exists idx_mcd_orders_client on mcd_orders(client_user_id);
@@ -223,6 +237,10 @@ create table if not exists mcd_sales_orders (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table mcd_sales_orders add column if not exists reseller_id text;
+alter table mcd_sales_orders add column if not exists reseller_code text;
+alter table mcd_sales_orders add column if not exists reseller_name text;
 
 create index if not exists idx_mcd_sales_orders_line on mcd_sales_orders(business_line_key);
 create index if not exists idx_mcd_sales_orders_partner on mcd_sales_orders(partner_id);
@@ -279,6 +297,9 @@ alter table mcd_sales_invoices add column if not exists canceled_at timestamptz;
 alter table mcd_sales_invoices add column if not exists canceled_by text;
 alter table mcd_sales_invoices add column if not exists cancel_reason text;
 alter table mcd_sales_invoices add column if not exists restocked_items jsonb;
+alter table mcd_sales_invoices add column if not exists reseller_id text;
+alter table mcd_sales_invoices add column if not exists reseller_code text;
+alter table mcd_sales_invoices add column if not exists reseller_name text;
 
 create index if not exists idx_mcd_sales_invoices_line on mcd_sales_invoices(business_line_key);
 create index if not exists idx_mcd_sales_invoices_partner on mcd_sales_invoices(partner_id);

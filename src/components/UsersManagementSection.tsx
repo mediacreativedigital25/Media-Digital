@@ -1,6 +1,22 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Download, FileSpreadsheet, Lock, Pencil, Plus, Upload, X } from 'lucide-react';
-import { apiFetch, formatDateShort } from '../lib/api.ts';
+import {
+  ArrowLeft,
+  Download,
+  FileSpreadsheet,
+  KeyRound,
+  Lock,
+  MapPin,
+  Pencil,
+  Plus,
+  Search,
+  Store,
+  Trash2,
+  Upload,
+  User as UserIcon,
+  Users,
+  X,
+} from 'lucide-react';
+import { apiFetch } from '../lib/api.ts';
 import { formatDiscountRule, formatUserAddressShort } from '../lib/discount.ts';
 import {
   downloadUsersTemplateXls,
@@ -28,17 +44,27 @@ interface WilayahOption {
   postal_code?: string;
 }
 
+export type UserRouteState =
+  | { view: 'list' }
+  | { view: 'create' }
+  | { view: 'edit'; userId: string };
+
+type UserFormTab = 'identity' | 'address' | 'market' | 'partner_group';
+
 interface UsersManagementSectionProps {
   authToken: string;
   currentUser?: PublicUser;
   users: PublicUser[];
   businessLines: BusinessLine[];
+  userRoute?: UserRouteState;
+  onUserRouteChange?: (next: UserRouteState) => void;
   onRefresh: () => Promise<void>;
 }
 
 const ROLE_TEXT: Record<UserRole, string> = {
   super_admin: 'Super Admin',
   admin: 'Admin',
+  partner_group: 'Partner Grup',
   partner: 'Partner Reseller',
   client: 'Client',
 };
@@ -78,6 +104,8 @@ export function UsersManagementSection({
   currentUser,
   users,
   businessLines,
+  userRoute,
+  onUserRouteChange,
   onRefresh,
 }: UsersManagementSectionProps) {
   const confirm = useConfirm();
@@ -89,8 +117,17 @@ export function UsersManagementSection({
   const [userStatusFilter, setUserStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [userPageSize, setUserPageSize] = useState(10);
 
-  // Modal Create / Edit state
-  const [userModalOpen, setUserModalOpen] = useState(false);
+  // Page Create / Edit route & tab state
+  const [internalUserRoute, setInternalUserRoute] = useState<UserRouteState>({ view: 'list' });
+  const activeUserRoute = userRoute ?? internalUserRoute;
+  const setActiveUserRoute = (next: UserRouteState) => {
+    if (onUserRouteChange) {
+      onUserRouteChange(next);
+    } else {
+      setInternalUserRoute(next);
+    }
+  };
+  const [activeFormTab, setActiveFormTab] = useState<UserFormTab>('identity');
   const [editingUser, setEditingUser] = useState<PublicUser | null>(null);
   const [uName, setUName] = useState('');
   const [uEmail, setUEmail] = useState('');
@@ -101,6 +138,11 @@ export function UsersManagementSection({
   const [uBirthDate, setUBirthDate] = useState('');
   const [uPartnerCode, setUPartnerCode] = useState('');
   const [uCommission, setUCommission] = useState('15');
+  const [uParentPartnerCode, setUParentPartnerCode] = useState('');
+  const [uResellerCashback, setUResellerCashback] = useState('0');
+  const [uSubResellerIds, setUSubResellerIds] = useState<string[]>([]);
+  const [subResellerSearch, setSubResellerSearch] = useState('');
+  const [partnerPickerOpen, setPartnerPickerOpen] = useState(false);
   const [uAddress, setUAddress] = useState<UserAddress>(EMPTY_ADDRESS);
   const [uMarkets, setUMarkets] = useState<BusinessLineKey[]>([]);
   const [uDefaultDiscount, setUDefaultDiscount] = useState<UserDiscountRule>(EMPTY_DISCOUNT);
@@ -164,6 +206,83 @@ export function UsersManagementSection({
     [users],
   );
 
+  const partnerGroupUsers = useMemo(
+    () =>
+      users
+        .filter((u) => u.role === 'partner_group' || (u.role === 'partner' && u.isGroupLeader))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [users],
+  );
+
+  const regularPartnerUsers = useMemo(
+    () => users.filter((u) => u.role === 'partner').sort((a, b) => a.name.localeCompare(b.name)),
+    [users],
+  );
+
+  const subResellerCountByGroupId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const grp of partnerGroupUsers) {
+      const grpCode = (grp.partnerCode || '').trim().toUpperCase();
+      const count = regularPartnerUsers.filter(
+        (res) =>
+          res.id !== grp.id &&
+          (res.parentPartnerId === grp.id ||
+            (grpCode !== '' && (res.parentPartnerCode || '').trim().toUpperCase() === grpCode)),
+      ).length;
+      counts.set(grp.id, count);
+    }
+    return counts;
+  }, [partnerGroupUsers, regularPartnerUsers]);
+
+  const filteredSubResellerCandidates = useMemo(() => {
+    const q = subResellerSearch.trim().toLowerCase();
+    return regularPartnerUsers.filter((cand) => {
+      if (editingUser && cand.id === editingUser.id) return false;
+      if (!q) return true;
+      return (
+        cand.name.toLowerCase().includes(q) ||
+        (cand.userCode || '').toLowerCase().includes(q) ||
+        (cand.partnerCode || '').toLowerCase().includes(q) ||
+        cand.email.toLowerCase().includes(q)
+      );
+    });
+  }, [regularPartnerUsers, editingUser, subResellerSearch]);
+
+  const selectedSubResellerUsers = useMemo(
+    () => regularPartnerUsers.filter((u) => uSubResellerIds.includes(u.id)),
+    [regularPartnerUsers, uSubResellerIds],
+  );
+
+  function getAssignedPartnerGroup(cand: PublicUser): PublicUser | undefined {
+    if (!cand.parentPartnerId && !cand.parentPartnerCode) return undefined;
+    const candParentCodeUpper = (cand.parentPartnerCode || '').trim().toUpperCase();
+    return partnerGroupUsers.find(
+      (g) =>
+        g.id === cand.parentPartnerId ||
+        (candParentCodeUpper !== '' &&
+          (g.partnerCode || '').trim().toUpperCase() === candParentCodeUpper),
+    );
+  }
+
+  function handlePickSubReseller(partnerId: string) {
+    const cand = regularPartnerUsers.find((u) => u.id === partnerId);
+    const currentParent = cand ? getAssignedPartnerGroup(cand) : undefined;
+    if (currentParent && (!editingUser || currentParent.id !== editingUser.id)) {
+      void showAlert({
+        title: 'Tidak Dapat Dipilih',
+        message: `Partner Reseller ${cand?.name || ''} sudah tergabung di Partner Grup ${currentParent.name} dan tidak diperbolehkan bergabung ke 2 atau lebih grup.`,
+      });
+      return;
+    }
+    setUSubResellerIds((prev) => (prev.includes(partnerId) ? prev : [...prev, partnerId]));
+    setPartnerPickerOpen(false);
+    setSubResellerSearch('');
+  }
+
+  function handleRemoveSubReseller(partnerId: string) {
+    setUSubResellerIds((prev) => prev.filter((id) => id !== partnerId));
+  }
+
   const importPreviewStats = useMemo(() => {
     let createCount = 0;
     let updateCount = 0;
@@ -190,9 +309,10 @@ export function UsersManagementSection({
     return { createCount, updateCount, skipCount, errorCount };
   }, [importRows, existingEmailMap, importMode, currentUser]);
 
-  // Load provinces once when modal opens
+  // Load provinces once when create/edit page opens
+  const isFormPage = activeUserRoute.view !== 'list';
   useEffect(() => {
-    if (!userModalOpen || provinces.length > 0) return;
+    if (!isFormPage || provinces.length > 0) return;
     let active = true;
     setWilayahLoading('provinces');
     setWilayahError('');
@@ -209,7 +329,39 @@ export function UsersManagementSection({
     return () => {
       active = false;
     };
-  }, [userModalOpen, provinces.length, authToken]);
+  }, [isFormPage, provinces.length, authToken]);
+
+  useEffect(() => {
+    if (uRole !== 'partner_group' && activeFormTab === 'partner_group') {
+      setActiveFormTab('identity');
+    }
+  }, [uRole, activeFormTab]);
+
+  const syncedRouteKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (activeUserRoute.view === 'list') {
+      syncedRouteKeyRef.current = 'list';
+      return;
+    }
+    if (activeUserRoute.view === 'create') {
+      if (syncedRouteKeyRef.current === 'create') return;
+      syncedRouteKeyRef.current = 'create';
+      initCreateForm();
+      return;
+    }
+    if (activeUserRoute.view === 'edit') {
+      const targetKey = `edit:${activeUserRoute.userId}`;
+      const found = users.find((item) => item.id === activeUserRoute.userId);
+      if (!found) {
+        setEditingUser(null);
+        return;
+      }
+      if (syncedRouteKeyRef.current === targetKey) return;
+      syncedRouteKeyRef.current = targetKey;
+      initEditForm(found);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeUserRoute, users]);
 
   async function loadRegencies(provinceId: string) {
     if (!provinceId) {
@@ -271,7 +423,8 @@ export function UsersManagementSection({
     }
   }
 
-  function openCreateModal() {
+  function initCreateForm() {
+    setActiveFormTab('identity');
     setEditingUser(null);
     setUName('');
     setUEmail('');
@@ -282,6 +435,11 @@ export function UsersManagementSection({
     setUBirthDate('');
     setUPartnerCode('');
     setUCommission('15');
+    setUParentPartnerCode('');
+    setUResellerCashback('0');
+    setUSubResellerIds([]);
+    setSubResellerSearch('');
+    setPartnerPickerOpen(false);
     setUAddress(EMPTY_ADDRESS);
     setRegencies([]);
     setDistricts([]);
@@ -291,10 +449,10 @@ export function UsersManagementSection({
     setUMarketDiscounts({});
     setUserError('');
     setWilayahError('');
-    setUserModalOpen(true);
   }
 
-  function openEditModal(u: PublicUser) {
+  function initEditForm(u: PublicUser) {
+    setActiveFormTab('identity');
     setEditingUser(u);
     setUName(u.name);
     setUEmail(u.email);
@@ -305,6 +463,21 @@ export function UsersManagementSection({
     setUBirthDate(u.birthDate || '');
     setUPartnerCode(u.partnerCode || '');
     setUCommission(String(u.commissionRatePct ?? 15));
+    setUParentPartnerCode(u.parentPartnerCode || '');
+    setUResellerCashback(String(u.resellerCashbackPct ?? 0));
+    const uPartnerCodeUpper = (u.partnerCode || '').trim().toUpperCase();
+    const linkedResellers = regularPartnerUsers
+      .filter(
+        (cand) =>
+          cand.id !== u.id &&
+          (cand.parentPartnerId === u.id ||
+            (uPartnerCodeUpper !== '' &&
+              (cand.parentPartnerCode || '').trim().toUpperCase() === uPartnerCodeUpper)),
+      )
+      .map((cand) => cand.id);
+    setUSubResellerIds(linkedResellers);
+    setSubResellerSearch('');
+    setPartnerPickerOpen(false);
     const addr = u.address ? { ...EMPTY_ADDRESS, ...u.address } : EMPTY_ADDRESS;
     setUAddress(addr);
     setRegencies([]);
@@ -315,11 +488,27 @@ export function UsersManagementSection({
     setUMarketDiscounts(u.marketDiscounts ? { ...u.marketDiscounts } : {});
     setUserError('');
     setWilayahError('');
-    setUserModalOpen(true);
 
     if (addr.provinceId) void loadRegencies(addr.provinceId);
     if (addr.regencyId) void loadDistricts(addr.regencyId);
     if (addr.districtId) void loadVillages(addr.districtId);
+  }
+
+  function openCreatePage() {
+    syncedRouteKeyRef.current = 'create';
+    initCreateForm();
+    setActiveUserRoute({ view: 'create' });
+  }
+
+  function openEditPage(u: PublicUser) {
+    syncedRouteKeyRef.current = `edit:${u.id}`;
+    initEditForm(u);
+    setActiveUserRoute({ view: 'edit', userId: u.id });
+  }
+
+  function backToUserList() {
+    syncedRouteKeyRef.current = 'list';
+    setActiveUserRoute({ view: 'list' });
   }
 
   function handleProvinceChange(provinceId: string) {
@@ -402,6 +591,31 @@ export function UsersManagementSection({
   async function handleSaveUser(e: FormEvent) {
     e.preventDefault();
     setUserError('');
+    if (!uName.trim()) {
+      setActiveFormTab('identity');
+      setUserError('Nama lengkap wajib diisi pada tab Identitas & TTL.');
+      return;
+    }
+    if (!uEmail.trim()) {
+      setActiveFormTab('identity');
+      setUserError('Email wajib diisi pada tab Identitas & TTL.');
+      return;
+    }
+    if (!uPhone.trim()) {
+      setActiveFormTab('identity');
+      setUserError('Nomor WhatsApp wajib diisi pada tab Identitas & TTL.');
+      return;
+    }
+    if (!editingUser && uPassword.trim().length < 6) {
+      setActiveFormTab('identity');
+      setUserError('Kata sandi akun baru minimal 6 karakter pada tab Identitas & TTL.');
+      return;
+    }
+    if (editingUser && uPassword.trim().length > 0 && uPassword.trim().length < 6) {
+      setActiveFormTab('identity');
+      setUserError('Kata sandi baru minimal 6 karakter (atau kosongkan jika tidak diubah).');
+      return;
+    }
     const ok = await confirm({
       title: editingUser ? 'Konfirmasi Simpan Perubahan' : 'Konfirmasi Simpan Pengguna',
       message: editingUser
@@ -422,6 +636,27 @@ export function UsersManagementSection({
         }
       }
 
+      const isPartnerLike = uRole === 'partner' || uRole === 'partner_group';
+      const partnerFields =
+        uRole === 'partner_group'
+          ? {
+              partnerCode: uPartnerCode,
+              commissionRatePct: Number(uCommission) || 15,
+              isGroupLeader: true,
+              parentPartnerCode: '',
+              resellerCashbackPct: Number(uResellerCashback) || 0,
+              subResellerIds: uSubResellerIds,
+            }
+          : isPartnerLike
+            ? {
+                partnerCode: uPartnerCode,
+                commissionRatePct: Number(uCommission) || 15,
+                isGroupLeader: false,
+                parentPartnerCode: uParentPartnerCode,
+                resellerCashbackPct: 0,
+              }
+            : {};
+
       if (editingUser) {
         await apiFetch(`/api/users/${encodeURIComponent(editingUser.id)}`, {
           method: 'PATCH',
@@ -437,8 +672,7 @@ export function UsersManagementSection({
             marketBusinessLineKeys: uMarkets,
             discountSetting: uDefaultDiscount,
             marketDiscounts: filteredMarketDiscounts,
-            partnerCode: uRole === 'partner' ? uPartnerCode : undefined,
-            commissionRatePct: uRole === 'partner' ? Number(uCommission) || 15 : undefined,
+            ...partnerFields,
             ...(uPassword.trim().length >= 6 ? { newPassword: uPassword.trim() } : {}),
           }),
         });
@@ -458,15 +692,14 @@ export function UsersManagementSection({
             marketBusinessLineKeys: uMarkets,
             discountSetting: uDefaultDiscount,
             marketDiscounts: filteredMarketDiscounts,
-            partnerCode: uRole === 'partner' ? uPartnerCode : undefined,
-            commissionRatePct: uRole === 'partner' ? Number(uCommission) || 15 : undefined,
+            ...partnerFields,
           }),
         });
       }
       const savedMsg = editingUser
         ? `Data pengguna "${uName.trim()}" berhasil diperbarui.`
         : `Pengguna baru "${uName.trim()}" berhasil disimpan.`;
-      setUserModalOpen(false);
+      backToUserList();
       await onRefresh();
       await showAlert({
         title: 'Berhasil Disimpan',
@@ -608,6 +841,1032 @@ export function UsersManagementSection({
     }
   }
 
+  if (activeUserRoute.view !== 'list') {
+    const isEditMode = activeUserRoute.view === 'edit';
+    const editMissing = isEditMode && !editingUser;
+    const formTabs: Array<{ id: UserFormTab; label: string; icon: typeof UserIcon; badge?: string }> = [
+      { id: 'identity', label: 'Identitas & TTL', icon: UserIcon },
+      { id: 'address', label: 'Alamat Lengkap', icon: MapPin },
+      {
+        id: 'market',
+        label: 'Market & Diskon',
+        icon: Store,
+        badge: uMarkets.length > 0 ? String(uMarkets.length) : undefined,
+      },
+      ...(uRole === 'partner_group'
+        ? [
+            {
+              id: 'partner_group' as UserFormTab,
+              label: 'Partner Grup',
+              icon: Users,
+              badge: String(uSubResellerIds.length),
+            },
+          ]
+        : []),
+    ];
+
+    return (
+      <div className="space-y-4">
+        <div className="rounded-xl border border-[#E6E8EC] bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E6E8EC] pb-4 dark:border-slate-800">
+            <div>
+              <h2 className="font-display text-lg font-semibold text-[#1D2129] dark:text-white">
+                {isEditMode
+                  ? `Ubah Pengguna (${editingUser?.userCode || '-'}) — ${editingUser?.name || ''}`
+                  : 'Tambah Akun Pengguna Baru'}
+              </h2>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                {isEditMode
+                  ? 'Perbarui identitas, alamat wilayah Indonesia, market lini bisnis, aturan diskon, serta pengaturan Partner Grup.'
+                  : 'Lengkapi data pengguna baru pada masing-masing tab di bawah ini.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={backToUserList}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs font-medium text-[#1D2129] hover:bg-[#F5F6F8] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Kembali ke Daftar</span>
+            </button>
+          </div>
+
+          {editMissing ? (
+            <div className="mt-6 space-y-4">
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+                Data pengguna yang akan diubah tidak ditemukan.
+              </div>
+              <div className="flex justify-end border-t border-[#E6E8EC] pt-4 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={backToUserList}
+                  className="rounded-lg border border-[#E6E8EC] px-4 py-2 text-xs font-medium hover:bg-[#F5F6F8] dark:border-slate-700 dark:hover:bg-slate-800"
+                >
+                  Kembali ke Daftar Pengguna
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleSaveUser} noValidate className="mt-4 space-y-5">
+              {userError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                  {userError}
+                </div>
+              )}
+
+              {/* Tab Navigation */}
+              <div className="flex flex-wrap gap-1.5 border-b border-[#E6E8EC] pb-3 dark:border-slate-800">
+                {formTabs.map((tab) => {
+                  const Icon = tab.icon;
+                  const isActive = activeFormTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveFormTab(tab.id)}
+                      className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+                        isActive
+                          ? 'bg-[#1677FF] text-white shadow-xs'
+                          : 'border border-[#E6E8EC] bg-[#FAFAFB] text-slate-600 hover:bg-[#F0F7FF] hover:text-[#1677FF] dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span>{tab.label}</span>
+                      {tab.badge !== undefined && (
+                        <span
+                          className={`font-mono-tabular rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            isActive
+                              ? 'bg-white/20 text-white'
+                              : 'bg-[#E6F4FF] text-[#1677FF] dark:bg-blue-950/60 dark:text-blue-300'
+                          }`}
+                        >
+                          {tab.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Tab 1: Identitas Pengguna & Tempat Tanggal Lahir */}
+              {activeFormTab === 'identity' && (
+                <div className="space-y-4 rounded-lg border border-[#E6E8EC] p-4 dark:border-slate-800">
+                  <div className="text-xs font-semibold text-[#1D2129] dark:text-white">
+                    Identitas Pengguna &amp; Tempat Tanggal Lahir
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                    <div>
+                      <label className="flex items-center gap-1 text-xs font-medium">
+                        <span>Kode Pengguna</span>
+                        <Lock className="h-3 w-3 text-slate-400" />
+                      </label>
+                      <input
+                        type="text"
+                        readOnly
+                        value={editingUser ? editingUser.userCode : `${nextPreviewCode} (Otomatis)`}
+                        className="font-mono-tabular mt-1 w-full cursor-not-allowed rounded-lg border border-[#E6E8EC] bg-[#F5F6F8] px-3 py-2 text-xs font-bold text-[#1677FF] dark:border-slate-700 dark:bg-slate-800/60"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label className="block text-xs font-medium">Nama Lengkap *</label>
+                      <input
+                        type="text"
+                        value={uName}
+                        onChange={(e) => setUName(e.target.value)}
+                        placeholder="Masukkan nama lengkap atau nama studio"
+                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-xs font-medium">Email *</label>
+                      <input
+                        type="email"
+                        value={uEmail}
+                        onChange={(e) => setUEmail(e.target.value)}
+                        placeholder="nama@domain.com"
+                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium">Nomor WhatsApp *</label>
+                      <input
+                        type="tel"
+                        value={uPhone}
+                        onChange={(e) => setUPhone(e.target.value)}
+                        placeholder="0812..."
+                        className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                    <div>
+                      <label className="block text-xs font-medium">Tempat Lahir</label>
+                      <input
+                        type="text"
+                        value={uBirthPlace}
+                        onChange={(e) => setUBirthPlace(e.target.value)}
+                        placeholder="Contoh: Bandung"
+                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium">Tanggal Lahir</label>
+                      <input
+                        type="date"
+                        value={uBirthDate}
+                        onChange={(e) => setUBirthDate(e.target.value)}
+                        className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium">Role Akses *</label>
+                      <select
+                        value={uRole}
+                        onChange={(e) => {
+                          const nextRole = e.target.value as UserRole;
+                          setURole(nextRole);
+                        }}
+                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      >
+                        <option value="client">Client</option>
+                        <option value="partner">Partner Reseller</option>
+                        <option value="partner_group">Partner Grup</option>
+                        <option value="admin">Admin Operasional</option>
+                        <option value="super_admin">Super Admin</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium">
+                        {editingUser ? 'Kata Sandi Baru (Opsional)' : 'Kata Sandi *'}
+                      </label>
+                      <input
+                        type="password"
+                        value={uPassword}
+                        onChange={(e) => setUPassword(e.target.value)}
+                        placeholder={editingUser ? 'Kosongkan jika tetap' : 'Min. 6 karakter'}
+                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                    </div>
+                  </div>
+
+                  {uRole === 'partner_group' && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#BAE0FF] bg-[#F0F7FF] px-3.5 py-2.5 text-xs dark:border-blue-900/50 dark:bg-blue-950/30">
+                      <span className="text-[#0958D9] dark:text-blue-300">
+                        Role <strong>Partner Grup</strong> aktif. Atur Kode Grup, Cashback Reseller, dan daftar Partner Reseller di tab <strong>Partner Grup</strong>.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveFormTab('partner_group')}
+                        className="font-semibold text-[#1677FF] hover:underline"
+                      >
+                        Buka Tab Partner Grup →
+                      </button>
+                    </div>
+                  )}
+
+                  {uRole === 'partner' && (
+                    <div className="space-y-3 rounded-lg border border-[#E6E8EC] bg-[#FAFAFB] p-3.5 dark:border-slate-800 dark:bg-slate-800/40">
+                      <div className="text-xs font-semibold text-[#1D2129] dark:text-white">
+                        Pengaturan Partner Reseller
+                      </div>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <div>
+                          <label className="block text-xs font-medium">Kode Partner Unik</label>
+                          <input
+                            type="text"
+                            value={uPartnerCode}
+                            onChange={(e) => setUPartnerCode(e.target.value)}
+                            placeholder="PARTNER-ABC"
+                            className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs uppercase dark:border-slate-700 dark:bg-slate-800"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium">Komisi Partner (%)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={50}
+                            value={uCommission}
+                            onChange={(e) => setUCommission(e.target.value)}
+                            className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium">Partner Grup Induk</label>
+                          {(() => {
+                            const lockedGroup = editingUser
+                              ? getAssignedPartnerGroup(editingUser)
+                              : undefined;
+                            return (
+                              <>
+                                <select
+                                  value={uParentPartnerCode}
+                                  onChange={(e) => setUParentPartnerCode(e.target.value)}
+                                  className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                                >
+                                  <option value="">Mandiri (Tanpa Partner Grup)</option>
+                                  {partnerGroupUsers
+                                    .filter((g) => !editingUser || g.id !== editingUser.id)
+                                    .map((grp) => {
+                                      const blocked =
+                                        Boolean(lockedGroup) && grp.id !== lockedGroup?.id;
+                                      return (
+                                        <option
+                                          key={grp.id}
+                                          value={grp.partnerCode || ''}
+                                          disabled={blocked}
+                                        >
+                                          {grp.name} ({grp.partnerCode || grp.userCode})
+                                          {blocked ? ' — Tidak tersedia (sudah ikut grup lain)' : ''}
+                                        </option>
+                                      );
+                                    })}
+                                </select>
+                                {lockedGroup && (
+                                  <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                                    Sudah tergabung di {lockedGroup.name}. Pilih &quot;Mandiri&quot;
+                                    dan simpan terlebih dahulu jika ingin keluar dari grup ini.
+                                  </p>
+                                )}
+                              </>
+                            );
+                          })()}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Tab 2: Alamat Lengkap (Wilayah Indonesia) */}
+              {activeFormTab === 'address' && (
+                <div className="space-y-3 rounded-lg border border-[#E6E8EC] p-4 dark:border-slate-800">
+                  <div className="flex items-center justify-between">
+                    <div className="text-xs font-semibold text-[#1D2129] dark:text-white">
+                      Alamat Lengkap (Wilayah Indonesia)
+                    </div>
+                    {wilayahLoading && (
+                      <span className="text-[11px] text-[#1677FF]">Memuat data wilayah...</span>
+                    )}
+                  </div>
+
+                  {wilayahError && (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+                      {wilayahError}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-xs font-medium">Provinsi</label>
+                      <select
+                        value={uAddress.provinceId}
+                        onChange={(e) => handleProvinceChange(e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      >
+                        <option value="">Pilih Provinsi...</option>
+                        {provinces.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium">Kabupaten / Kota</label>
+                      <select
+                        value={uAddress.regencyId}
+                        disabled={!uAddress.provinceId}
+                        onChange={(e) => handleRegencyChange(e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
+                      >
+                        <option value="">Pilih Kabupaten/Kota...</option>
+                        {regencies.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium">Kecamatan</label>
+                      <select
+                        value={uAddress.districtId}
+                        disabled={!uAddress.regencyId}
+                        onChange={(e) => handleDistrictChange(e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
+                      >
+                        <option value="">Pilih Kecamatan...</option>
+                        {districts.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="col-span-2">
+                        <label className="block text-xs font-medium">Kelurahan / Desa</label>
+                        <select
+                          value={uAddress.villageId}
+                          disabled={!uAddress.districtId}
+                          onChange={(e) => handleVillageChange(e.target.value)}
+                          className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
+                        >
+                          <option value="">Pilih Kelurahan...</option>
+                          {villages.map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium">Kode Pos</label>
+                        <input
+                          type="text"
+                          value={uAddress.postalCode}
+                          onChange={(e) =>
+                            setUAddress((prev) => ({ ...prev, postalCode: e.target.value }))
+                          }
+                          placeholder="40152"
+                          className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium">
+                      Alamat Jalan / Detail (No. Rumah, RT/RW, Patokan)
+                    </label>
+                    <input
+                      type="text"
+                      value={uAddress.streetAddress}
+                      onChange={(e) =>
+                        setUAddress((prev) => ({ ...prev, streetAddress: e.target.value }))
+                      }
+                      placeholder="Jl. Merdeka No. 10, RT 02/RW 04"
+                      className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Tab 3: Market (Lini Bisnis) & Settingan Diskon */}
+              {activeFormTab === 'market' && (
+                <div className="space-y-3 rounded-lg border border-[#E6E8EC] p-4 dark:border-slate-800">
+                  <div className="text-xs font-semibold text-[#1D2129] dark:text-white">
+                    Market (Lini Bisnis) &amp; Settingan Diskon
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                      Pilih Market (berasal dari Lini Bisnis)
+                    </label>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {businessLines.map((bl) => {
+                        const active = uMarkets.includes(bl.key);
+                        return (
+                          <button
+                            key={bl.id}
+                            type="button"
+                            onClick={() => toggleMarket(bl.key)}
+                            className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                              active
+                                ? 'border-[#1677FF] bg-[#E6F4FF] text-[#1677FF] dark:bg-blue-950/50 dark:text-blue-400'
+                                : 'border-[#E6E8EC] bg-white text-slate-600 hover:bg-[#F5F6F8] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                            }`}
+                          >
+                            {active ? `✓ ${bl.name}` : bl.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg bg-[#FAFAFB] p-3 dark:bg-slate-800/40">
+                    <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      Settingan Diskon Default (berlaku bila Lini Bisnis tidak di-override)
+                    </div>
+                    <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+                      <div>
+                        <label className="block text-[11px] text-slate-500">Tipe Diskon</label>
+                        <select
+                          value={uDefaultDiscount.type}
+                          onChange={(e) =>
+                            setUDefaultDiscount((prev) => ({
+                              ...prev,
+                              type: e.target.value as DiscountType,
+                              value: e.target.value === 'none' ? 0 : prev.value,
+                            }))
+                          }
+                          className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                        >
+                          <option value="none">Tanpa Diskon</option>
+                          <option value="percentage">Persentase (%)</option>
+                          <option value="fixed">Nominal (Rp)</option>
+                          <option value="tiered_percentage">Persentase Bertingkat (%)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500">
+                          {uDefaultDiscount.type === 'fixed' ? 'Nominal (Rp)' : 'Nilai (%)'}
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={uDefaultDiscount.type === 'fixed' ? undefined : 100}
+                          disabled={uDefaultDiscount.type === 'none'}
+                          value={uDefaultDiscount.value}
+                          onChange={(e) =>
+                            setUDefaultDiscount((prev) => ({
+                              ...prev,
+                              value: Number(e.target.value) || 0,
+                            }))
+                          }
+                          className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-2.5 py-1.5 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500">Min. Belanja (Rp)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step={10000}
+                          disabled={uDefaultDiscount.type === 'none'}
+                          value={uDefaultDiscount.minOrderAmount ?? ''}
+                          onChange={(e) =>
+                            setUDefaultDiscount((prev) => ({
+                              ...prev,
+                              minOrderAmount: e.target.value ? Number(e.target.value) : undefined,
+                            }))
+                          }
+                          placeholder="Opsional"
+                          className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-2.5 py-1.5 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500">Maks. Potongan (Rp)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step={10000}
+                          disabled={
+                            uDefaultDiscount.type === 'none' || uDefaultDiscount.type === 'fixed'
+                          }
+                          value={uDefaultDiscount.maxDiscountAmount ?? ''}
+                          onChange={(e) =>
+                            setUDefaultDiscount((prev) => ({
+                              ...prev,
+                              maxDiscountAmount: e.target.value ? Number(e.target.value) : undefined,
+                            }))
+                          }
+                          placeholder="Opsional"
+                          className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-2.5 py-1.5 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {uMarkets.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                        Penentuan Diskon per Lini Bisnis ({uMarkets.length} Market dipilih)
+                      </div>
+                      <div className="space-y-2">
+                        {uMarkets.map((key) => {
+                          const bl = businessLines.find((b) => b.key === key);
+                          const customRule = uMarketDiscounts[key];
+                          const modeValue = customRule ? customRule.type : 'follow_default';
+                          return (
+                            <div
+                              key={key}
+                              className="grid grid-cols-1 items-end gap-2 rounded-lg border border-[#E6E8EC] p-2.5 sm:grid-cols-12 dark:border-slate-700"
+                            >
+                              <div className="sm:col-span-3">
+                                <div className="text-xs font-semibold text-[#1D2129] dark:text-white">
+                                  {bl?.name || key}
+                                </div>
+                                <div className="font-mono-tabular text-[10px] text-slate-400">
+                                  {bl?.invoicePrefix}
+                                </div>
+                              </div>
+                              <div className="sm:col-span-3">
+                                <label className="block text-[10px] text-slate-500">
+                                  Aturan Diskon
+                                </label>
+                                <select
+                                  value={modeValue}
+                                  onChange={(e) => {
+                                    const next = e.target.value;
+                                    if (next === 'follow_default') {
+                                      updateMarketDiscount(key, null);
+                                    } else {
+                                      updateMarketDiscount(key, {
+                                        type: next as DiscountType,
+                                        value: next === 'none' ? 0 : customRule?.value || 0,
+                                      });
+                                    }
+                                  }}
+                                  className="mt-0.5 w-full rounded-md border border-[#E6E8EC] bg-white px-2 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                                >
+                                  <option value="follow_default">Ikuti Default</option>
+                                  <option value="none">Tanpa Diskon</option>
+                                  <option value="percentage">Persentase (%)</option>
+                                  <option value="fixed">Nominal (Rp)</option>
+                                  <option value="tiered_percentage">Persentase Bertingkat (%)</option>
+                                </select>
+                              </div>
+                              <div className="sm:col-span-2">
+                                <label className="block text-[10px] text-slate-500">
+                                  {customRule?.type === 'fixed' ? 'Nilai (Rp)' : 'Nilai (%)'}
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={customRule?.type === 'fixed' ? undefined : 100}
+                                  disabled={!customRule || customRule.type === 'none'}
+                                  value={customRule?.value ?? ''}
+                                  onChange={(e) =>
+                                    updateMarketDiscount(key, {
+                                      value: Number(e.target.value) || 0,
+                                    })
+                                  }
+                                  placeholder="-"
+                                  className="font-mono-tabular mt-0.5 w-full rounded-md border border-[#E6E8EC] bg-white px-2 py-1.5 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
+                                />
+                              </div>
+                              <div className="sm:col-span-2">
+                                <label className="block text-[10px] text-slate-500">
+                                  Min. Belanja
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={10000}
+                                  disabled={!customRule || customRule.type === 'none'}
+                                  value={customRule?.minOrderAmount ?? ''}
+                                  onChange={(e) =>
+                                    updateMarketDiscount(key, {
+                                      minOrderAmount: e.target.value
+                                        ? Number(e.target.value)
+                                        : undefined,
+                                    })
+                                  }
+                                  placeholder="Opsional"
+                                  className="font-mono-tabular mt-0.5 w-full rounded-md border border-[#E6E8EC] bg-white px-2 py-1.5 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
+                                />
+                              </div>
+                              <div className="sm:col-span-2">
+                                <label className="block text-[10px] text-slate-500">
+                                  Maks. Potongan
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={10000}
+                                  disabled={
+                                    !customRule ||
+                                    customRule.type === 'none' ||
+                                    customRule.type === 'fixed'
+                                  }
+                                  value={customRule?.maxDiscountAmount ?? ''}
+                                  onChange={(e) =>
+                                    updateMarketDiscount(key, {
+                                      maxDiscountAmount: e.target.value
+                                        ? Number(e.target.value)
+                                        : undefined,
+                                    })
+                                  }
+                                  placeholder="Opsional"
+                                  className="font-mono-tabular mt-0.5 w-full rounded-md border border-[#E6E8EC] bg-white px-2 py-1.5 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Tab 4: Partner Grup (khusus role Partner Grup) */}
+              {activeFormTab === 'partner_group' && uRole === 'partner_group' && (
+                <div className="space-y-4 rounded-lg border border-[#E6E8EC] bg-[#FAFAFB] p-4 dark:border-slate-800 dark:bg-slate-800/40">
+                  <div>
+                    <div className="text-xs font-semibold text-[#1D2129] dark:text-white">
+                      Pengaturan Partner Grup &amp; Bonus Penjualan
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Tentukan kode grup, persentase komisi dasar, tambahan cashback reseller, serta daftar Partner Reseller yang tagihannya digabung ke akun ini.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className="block text-xs font-medium">Kode Partner Grup</label>
+                      <input
+                        type="text"
+                        value={uPartnerCode}
+                        onChange={(e) => setUPartnerCode(e.target.value)}
+                        placeholder="GRUP-ADI (Otomatis jika kosong)"
+                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs uppercase dark:border-slate-700 dark:bg-slate-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium">Komisi Partner (%)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={50}
+                        value={uCommission}
+                        onChange={(e) => setUCommission(e.target.value)}
+                        className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium">Cashback Reseller (%)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={50}
+                        value={uResellerCashback}
+                        onChange={(e) => setUResellerCashback(e.target.value)}
+                        className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-3 border-t border-[#E6E8EC] pt-3.5 dark:border-slate-700">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#1D2129] dark:text-white">
+                          Partner Reseller yang Dibawahi ({selectedSubResellerUsers.length} dipilih)
+                        </label>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Semua pesanan dari Partner Reseller terpilih otomatis ditagihkan ke Partner Grup ini &amp; mendapat tambahan cashback.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {selectedSubResellerUsers.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setUSubResellerIds([])}
+                            className="rounded-lg border border-red-200 px-2.5 py-1.5 text-[11px] font-medium text-[#FF4D4F] hover:bg-red-50 dark:border-red-900/50 dark:hover:bg-red-950/30"
+                          >
+                            Kosongkan
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSubResellerSearch('');
+                            setPartnerPickerOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#1677FF] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0958D9] whitespace-nowrap"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>Tambah Partner</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {selectedSubResellerUsers.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-[#D0D5DD] bg-white px-4 py-6 text-center dark:border-slate-700 dark:bg-slate-900/60">
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Belum ada Partner Reseller yang dipilih. Klik tombol{' '}
+                          <span className="font-semibold text-[#1677FF]">+ Tambah Partner</span> untuk
+                          memilih dari daftar partner.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto rounded-lg border border-[#E6E8EC] bg-white dark:border-slate-700 dark:bg-slate-900">
+                        <table className="w-full text-left text-xs">
+                          <thead className="border-b border-[#E6E8EC] bg-[#FAFAFB] text-slate-500 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-400">
+                            <tr>
+                              <th className="px-3.5 py-2.5 font-medium">Kode</th>
+                              <th className="px-3.5 py-2.5 font-medium">Nama Partner</th>
+                              <th className="px-3.5 py-2.5 font-medium">Email &amp; WhatsApp</th>
+                              <th className="px-3.5 py-2.5 font-medium">Keterangan</th>
+                              <th className="px-3.5 py-2.5 text-right font-medium">Aksi</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#E6E8EC] dark:divide-slate-800">
+                            {selectedSubResellerUsers.map((cand) => {
+                              const currentParent = getAssignedPartnerGroup(cand);
+                              const isAssignedElsewhere = Boolean(
+                                currentParent && (!editingUser || currentParent.id !== editingUser.id),
+                              );
+                              return (
+                                <tr
+                                  key={cand.id}
+                                  className="hover:bg-[#FAFAFB] dark:hover:bg-slate-800/30"
+                                >
+                                  <td className="font-mono-tabular px-3.5 py-2.5 font-bold text-[#1677FF] whitespace-nowrap">
+                                    {cand.userCode}
+                                  </td>
+                                  <td className="px-3.5 py-2.5">
+                                    <div className="font-semibold text-[#1D2129] dark:text-white">
+                                      {cand.name}
+                                    </div>
+                                    <div className="font-mono-tabular text-[11px] text-slate-400">
+                                      {cand.partnerCode || '-'}
+                                    </div>
+                                  </td>
+                                  <td className="px-3.5 py-2.5">
+                                    <div className="text-slate-600 dark:text-slate-300">
+                                      {cand.email}
+                                    </div>
+                                    <div className="font-mono-tabular text-[11px] text-slate-400">
+                                      +{cand.phone}
+                                    </div>
+                                  </td>
+                                  <td className="px-3.5 py-2.5">
+                                    {isAssignedElsewhere && currentParent ? (
+                                      <span className="text-[11px] font-medium text-[#FF4D4F]">
+                                        Sudah ikut grup: {currentParent.name}
+                                      </span>
+                                    ) : (
+                                      <span className="text-[11px] text-[#52C41A]">
+                                        Siap ditagihkan ke grup ini
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveSubReseller(cand.id)}
+                                      className="inline-flex items-center gap-1 rounded-md border border-red-200 px-2 py-1 text-[11px] font-medium text-[#FF4D4F] hover:bg-red-50 dark:border-red-900/50 dark:hover:bg-red-950/30"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      <span>Hapus</span>
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E6E8EC] pt-4 dark:border-slate-800">
+                <div className="flex items-center gap-2">
+                  {formTabs.findIndex((t) => t.id === activeFormTab) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const idx = formTabs.findIndex((t) => t.id === activeFormTab);
+                        if (idx > 0) setActiveFormTab(formTabs[idx - 1].id);
+                      }}
+                      className="rounded-lg border border-[#E6E8EC] px-3.5 py-2 text-xs font-medium hover:bg-[#F5F6F8] dark:border-slate-700 dark:hover:bg-slate-800"
+                    >
+                      ← Sebelumnya
+                    </button>
+                  )}
+                  {formTabs.findIndex((t) => t.id === activeFormTab) < formTabs.length - 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const idx = formTabs.findIndex((t) => t.id === activeFormTab);
+                        if (idx < formTabs.length - 1) setActiveFormTab(formTabs[idx + 1].id);
+                      }}
+                      className="rounded-lg border border-[#BAE0FF] bg-[#F0F7FF] px-3.5 py-2 text-xs font-semibold text-[#1677FF] hover:bg-[#E6F4FF] dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300"
+                    >
+                      Lanjut →
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={backToUserList}
+                    className="rounded-lg border border-[#E6E8EC] px-4 py-2 text-xs font-medium hover:bg-[#F5F6F8] dark:border-slate-700 dark:hover:bg-slate-800"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingUser}
+                    className="rounded-lg bg-[#1677FF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0958D9] disabled:opacity-60"
+                  >
+                    {savingUser ? 'Menyimpan...' : editingUser ? 'Simpan Perubahan' : 'Buat Akun'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+        </div>
+
+        {/* Popup Pilih Partner Reseller */}
+        {partnerPickerOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pilih Partner Reseller"
+            onClick={() => setPartnerPickerOpen(false)}
+          >
+            <div
+              className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[#E6E8EC] bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-[#E6E8EC] px-5 py-3.5 dark:border-slate-800">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#1D2129] dark:text-white">
+                    Pilih Partner Reseller
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Klik tombol Pilih pada partner yang ingin dimasukkan ke Partner Grup ini.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPartnerPickerOpen(false)}
+                  className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-[#F5F6F8] hover:text-slate-600 dark:hover:bg-slate-800"
+                  aria-label="Tutup popup daftar partner"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="border-b border-[#E6E8EC] bg-[#FAFAFB] px-5 py-3 dark:border-slate-800 dark:bg-slate-800/40">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={subResellerSearch}
+                    onChange={(e) => setSubResellerSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        setPartnerPickerOpen(false);
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                      }
+                    }}
+                    placeholder="Cari nama, kode pengguna (1A003), kode partner, atau email..."
+                    className="w-full rounded-lg border border-[#E6E8EC] bg-white py-2 pr-3 pl-8 text-xs focus:border-[#1677FF] focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto">
+                {filteredSubResellerCandidates.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                    {regularPartnerUsers.length === 0
+                      ? 'Belum ada akun dengan role Partner Reseller.'
+                      : 'Tidak ada Partner Reseller yang cocok dengan pencarian.'}
+                  </div>
+                ) : (
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 border-b border-[#E6E8EC] bg-[#FAFAFB] text-slate-500 dark:border-slate-800 dark:bg-slate-800/90 dark:text-slate-400">
+                      <tr>
+                        <th className="px-4 py-2.5 font-medium">Kode</th>
+                        <th className="px-4 py-2.5 font-medium">Nama &amp; Kode Partner</th>
+                        <th className="px-4 py-2.5 font-medium">Email &amp; WhatsApp</th>
+                        <th className="px-4 py-2.5 font-medium">Status Grup</th>
+                        <th className="px-5 py-2.5 text-right font-medium">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E6E8EC] dark:divide-slate-800">
+                      {filteredSubResellerCandidates.map((cand) => {
+                        const isPicked = uSubResellerIds.includes(cand.id);
+                        const currentParent = getAssignedPartnerGroup(cand);
+                        const isAssignedElsewhere = Boolean(
+                          currentParent && (!editingUser || currentParent.id !== editingUser.id),
+                        );
+                        return (
+                          <tr
+                            key={cand.id}
+                            onClick={() => {
+                              if (!isPicked && !isAssignedElsewhere) {
+                                handlePickSubReseller(cand.id);
+                              }
+                            }}
+                            className={`transition-colors ${
+                              isPicked
+                                ? 'bg-[#F0F7FF]/60 dark:bg-blue-950/20'
+                                : isAssignedElsewhere
+                                  ? 'cursor-not-allowed bg-slate-50/80 opacity-75 dark:bg-slate-800/30'
+                                  : 'cursor-pointer hover:bg-[#F0F7FF] dark:hover:bg-slate-800/50'
+                            }`}
+                          >
+                            <td className="font-mono-tabular px-4 py-3 font-bold text-[#1677FF] whitespace-nowrap">
+                              {cand.userCode}
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="font-medium text-[#1D2129] dark:text-white">
+                                {cand.name}
+                              </div>
+                              <div className="font-mono-tabular text-[11px] text-slate-400">
+                                {cand.partnerCode || '-'}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="text-[#1D2129] dark:text-slate-200">{cand.email}</div>
+                              <div className="font-mono-tabular text-[11px] text-slate-400">
+                                +{cand.phone}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 text-[11px]">
+                              {isAssignedElsewhere && currentParent ? (
+                                <span className="font-medium text-amber-600 dark:text-amber-400">
+                                  Sudah ikut: {currentParent.name}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">Belum tergabung</span>
+                              )}
+                            </td>
+                            <td className="px-5 py-3 text-right whitespace-nowrap">
+                              {isPicked ? (
+                                <span className="inline-flex items-center rounded-md border border-[#B7EB8F] bg-[#F6FFED] px-3 py-1.5 text-[11px] font-semibold text-[#52C41A] dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
+                                  Terpilih
+                                </span>
+                              ) : isAssignedElsewhere ? (
+                                <span
+                                  title={`Sudah tergabung di ${currentParent?.name || 'grup lain'}`}
+                                  className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+                                >
+                                  Sudah di Grup
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handlePickSubReseller(cand.id);
+                                  }}
+                                  className="rounded-md bg-[#1677FF] px-3 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-[#0958D9]"
+                                >
+                                  Pilih
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <PageFilterBar
@@ -626,6 +1885,7 @@ export function UsersManagementSection({
               <option value="all">Semua Role</option>
               <option value="super_admin">Super Admin</option>
               <option value="admin">Admin</option>
+              <option value="partner_group">Partner Grup</option>
               <option value="partner">Partner Reseller</option>
               <option value="client">Client</option>
             </select>
@@ -658,7 +1918,7 @@ export function UsersManagementSection({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={openCreateModal}
+            onClick={openCreatePage}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#1677FF] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0958D9] whitespace-nowrap"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -709,651 +1969,103 @@ export function UsersManagementSection({
             <thead className="border-b border-[#E6E8EC] bg-[#FAFAFB] text-slate-500 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-400">
               <tr>
                 <th className="px-4 py-3 font-medium">Kode</th>
-                <th className="px-4 py-3 font-medium">Nama &amp; Email</th>
-                <th className="px-4 py-3 font-medium">WhatsApp &amp; TTL</th>
-                <th className="px-4 py-3 font-medium">Alamat</th>
+                <th className="px-4 py-3 font-medium">Nama Pengguna</th>
+                <th className="px-4 py-3 font-medium">Whatsapp</th>
                 <th className="px-4 py-3 font-medium">Role</th>
-                <th className="px-4 py-3 font-medium">Market &amp; Diskon</th>
                 <th className="px-4 py-3 font-medium">Status</th>
                 <th className="px-5 py-3 text-right font-medium">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E6E8EC] dark:divide-slate-800">
-              {filteredUsers.map((u) => {
-                const marketKeys = u.marketBusinessLineKeys ?? [];
-                return (
-                  <tr key={u.id} className="hover:bg-[#FAFAFB] dark:hover:bg-slate-800/30">
-                    <td className="font-mono-tabular px-4 py-3 font-bold text-[#1677FF] whitespace-nowrap">
-                      {u.userCode}
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="font-semibold text-[#1D2129] dark:text-white">{u.name}</div>
-                      <div className="text-[11px] text-slate-400">{u.email}</div>
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <div className="font-mono-tabular text-slate-600 dark:text-slate-300">
-                        +{u.phone}
-                      </div>
-                      <div className="text-[11px] text-slate-400">
-                        {u.birthPlace || u.birthDate
-                          ? `${u.birthPlace || '-'}${
-                              u.birthDate ? `, ${formatDateShort(u.birthDate)}` : ''
-                            }`
-                          : 'TTL belum diisi'}
-                      </div>
-                    </td>
-                    <td className="max-w-[220px] px-4 py-3 text-slate-500 dark:text-slate-400">
-                      <p className="line-clamp-2">{formatUserAddressShort(u.address)}</p>
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <div className="font-medium text-[#1D2129] dark:text-white">
-                        {ROLE_TEXT[u.role]}
-                      </div>
-                      {u.role === 'partner' && (
+              {filteredUsers.map((u) => (
+                <tr key={u.id} className="hover:bg-[#FAFAFB] dark:hover:bg-slate-800/30">
+                  <td className="font-mono-tabular px-4 py-3 font-bold text-[#1677FF] whitespace-nowrap">
+                    {u.userCode}
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="font-semibold text-[#1D2129] dark:text-white">{u.name}</div>
+                    <div className="text-[11px] text-slate-400">{u.email}</div>
+                  </td>
+                  <td className="px-4 py-3 whitespace-nowrap">
+                    <div className="font-mono-tabular text-slate-600 dark:text-slate-300">
+                      +{u.phone}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 whitespace-nowrap">
+                    <div className="font-medium text-[#1D2129] dark:text-white">
+                      {ROLE_TEXT[u.role]}
+                    </div>
+                    {u.role === 'partner_group' && (
+                      <>
+                        <div className="font-mono-tabular text-[11px] text-slate-400">
+                          {u.partnerCode || '-'} ({u.commissionRatePct ?? 15}% · Cashback{' '}
+                          {u.resellerCashbackPct ?? 0}%)
+                        </div>
+                        <div className="text-[11px] font-medium text-[#1677FF]">
+                          {subResellerCountByGroupId.get(u.id) ?? 0} Partner Reseller
+                        </div>
+                      </>
+                    )}
+                    {u.role === 'partner' && (
+                      <>
                         <div className="font-mono-tabular text-[11px] text-slate-400">
                           {u.partnerCode || '-'} ({u.commissionRatePct ?? 15}%)
                         </div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      {marketKeys.length === 0 ? (
-                        <span className="text-slate-400">
-                          {u.discountSetting && u.discountSetting.type !== 'none'
-                            ? `Default: ${formatDiscountRule(u.discountSetting)}`
-                            : '-'}
-                        </span>
-                      ) : (
-                        <div className="space-y-0.5 text-[11px]">
-                          {marketKeys.map((key) => {
-                            const blName =
-                              businessLines.find((b) => b.key === key)?.name || key;
-                            const rule = u.marketDiscounts?.[key] ?? u.discountSetting;
-                            return (
-                              <div key={key} className="whitespace-nowrap">
-                                <span className="font-medium text-[#1D2129] dark:text-slate-200">
-                                  {blName}:
-                                </span>{' '}
-                                <span className="text-[#1677FF]">
-                                  {formatDiscountRule(rule)}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
+                        {(u.parentPartnerId || u.parentPartnerCode) && (
+                          <div className="text-[11px] text-[#1677FF]">
+                            Grup:{' '}
+                            {partnerGroupUsers.find(
+                              (g) =>
+                                g.id === u.parentPartnerId ||
+                                (u.parentPartnerCode &&
+                                  (g.partnerCode || '').toUpperCase() ===
+                                    u.parentPartnerCode.toUpperCase()),
+                            )?.name || u.parentPartnerCode}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleUserActive(u)}
+                      className={`font-medium ${u.isActive ? 'text-[#52C41A]' : 'text-[#FF4D4F]'}`}
+                    >
+                      {u.isActive ? 'Aktif' : 'Nonaktif'}
+                    </button>
+                  </td>
+                  <td className="px-5 py-3 text-right whitespace-nowrap">
+                    <div className="inline-flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => handleToggleUserActive(u)}
-                        className={`font-medium ${u.isActive ? 'text-[#52C41A]' : 'text-[#FF4D4F]'}`}
+                        onClick={() => openEditPage(u)}
+                        title={`Ubah ${u.name}`}
+                        aria-label={`Ubah ${u.name}`}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#E6E8EC] text-slate-600 transition-colors hover:bg-[#F0F7FF] hover:text-[#1677FF] dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                       >
-                        {u.isActive ? 'Aktif' : 'Nonaktif'}
+                        <Pencil className="h-3.5 w-3.5" />
                       </button>
-                    </td>
-                    <td className="px-5 py-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(u)}
-                          className="inline-flex items-center gap-1 rounded-md border border-[#E6E8EC] px-2.5 py-1 text-[11px] font-medium hover:bg-[#F5F6F8] dark:border-slate-700 dark:hover:bg-slate-800"
-                        >
-                          <Pencil className="h-3 w-3" />
-                          <span>Ubah</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setResetUser(u);
-                            setResetPasswordVal('');
-                          }}
-                          className="rounded-md border border-[#E6E8EC] px-2.5 py-1 text-[11px] font-medium hover:bg-[#F5F6F8] dark:border-slate-700"
-                        >
-                          Kata Sandi
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResetUser(u);
+                          setResetPasswordVal('');
+                        }}
+                        title={`Reset Kata Sandi ${u.name}`}
+                        aria-label={`Reset Kata Sandi ${u.name}`}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#E6E8EC] text-slate-600 transition-colors hover:bg-[#F0F7FF] hover:text-[#1677FF] dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
       </div>
-
-      {/* Create / Edit Complete User Modal */}
-      {userModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-[#E6E8EC] bg-white p-6 shadow-xl dark:border-slate-700 dark:bg-slate-900">
-            <div className="flex items-center justify-between border-b border-[#E6E8EC] pb-3 dark:border-slate-800">
-              <h3 className="font-display text-base font-semibold">
-                {editingUser
-                  ? `Ubah Pengguna (${editingUser.userCode}) — ${editingUser.name}`
-                  : 'Tambah Akun Pengguna Baru'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setUserModalOpen(false)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveUser} className="mt-4 space-y-5">
-              {userError && (
-                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-                  {userError}
-                </div>
-              )}
-
-              {/* Section 1: Identitas & TTL */}
-              <div className="space-y-3 rounded-lg border border-[#E6E8EC] p-4 dark:border-slate-800">
-                <div className="text-xs font-semibold text-[#1D2129] dark:text-white">
-                  Identitas Pengguna &amp; Tempat Tanggal Lahir
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-                  <div>
-                    <label className="flex items-center gap-1 text-xs font-medium">
-                      <span>Kode Pengguna</span>
-                      <Lock className="h-3 w-3 text-slate-400" />
-                    </label>
-                    <input
-                      type="text"
-                      readOnly
-                      value={editingUser ? editingUser.userCode : `${nextPreviewCode} (Otomatis)`}
-                      className="font-mono-tabular mt-1 w-full cursor-not-allowed rounded-lg border border-[#E6E8EC] bg-[#F5F6F8] px-3 py-2 text-xs font-bold text-[#1677FF] dark:border-slate-700 dark:bg-slate-800/60"
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <label className="block text-xs font-medium">Nama Lengkap</label>
-                    <input
-                      type="text"
-                      required
-                      value={uName}
-                      onChange={(e) => setUName(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="block text-xs font-medium">Email</label>
-                    <input
-                      type="email"
-                      required
-                      value={uEmail}
-                      onChange={(e) => setUEmail(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium">Nomor WhatsApp</label>
-                    <input
-                      type="tel"
-                      required
-                      value={uPhone}
-                      onChange={(e) => setUPhone(e.target.value)}
-                      placeholder="0812..."
-                      className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-                  <div>
-                    <label className="block text-xs font-medium">Tempat Lahir</label>
-                    <input
-                      type="text"
-                      value={uBirthPlace}
-                      onChange={(e) => setUBirthPlace(e.target.value)}
-                      placeholder="Contoh: Bandung"
-                      className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium">Tanggal Lahir</label>
-                    <input
-                      type="date"
-                      value={uBirthDate}
-                      onChange={(e) => setUBirthDate(e.target.value)}
-                      className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium">Role Akses</label>
-                    <select
-                      value={uRole}
-                      onChange={(e) => setURole(e.target.value as UserRole)}
-                      className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-                    >
-                      <option value="client">Client</option>
-                      <option value="partner">Partner Reseller</option>
-                      <option value="admin">Admin Operasional</option>
-                      <option value="super_admin">Super Admin</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium">
-                      {editingUser ? 'Kata Sandi Baru (Opsional)' : 'Kata Sandi'}
-                    </label>
-                    <input
-                      type="password"
-                      required={!editingUser}
-                      minLength={editingUser ? undefined : 6}
-                      value={uPassword}
-                      onChange={(e) => setUPassword(e.target.value)}
-                      placeholder={editingUser ? 'Kosongkan jika tetap' : 'Min. 6 karakter'}
-                      className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-                    />
-                  </div>
-                </div>
-
-                {uRole === 'partner' && (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="block text-xs font-medium">Kode Partner Unik</label>
-                      <input
-                        type="text"
-                        value={uPartnerCode}
-                        onChange={(e) => setUPartnerCode(e.target.value)}
-                        placeholder="PARTNER-ABC"
-                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs uppercase dark:border-slate-700 dark:bg-slate-800"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium">Komisi Partner (%)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={50}
-                        value={uCommission}
-                        onChange={(e) => setUCommission(e.target.value)}
-                        className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Section 2: Alamat Lengkap (Wilayah Indonesia) */}
-              <div className="space-y-3 rounded-lg border border-[#E6E8EC] p-4 dark:border-slate-800">
-                <div className="flex items-center justify-between">
-                  <div className="text-xs font-semibold text-[#1D2129] dark:text-white">
-                    Alamat Lengkap (Wilayah Indonesia)
-                  </div>
-                  {wilayahLoading && (
-                    <span className="text-[11px] text-[#1677FF]">Memuat data wilayah...</span>
-                  )}
-                </div>
-
-                {wilayahError && (
-                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
-                    {wilayahError}
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="block text-xs font-medium">Provinsi</label>
-                    <select
-                      value={uAddress.provinceId}
-                      onChange={(e) => handleProvinceChange(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-                    >
-                      <option value="">Pilih Provinsi...</option>
-                      {provinces.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium">Kabupaten / Kota</label>
-                    <select
-                      value={uAddress.regencyId}
-                      disabled={!uAddress.provinceId}
-                      onChange={(e) => handleRegencyChange(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
-                    >
-                      <option value="">Pilih Kabupaten/Kota...</option>
-                      {regencies.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium">Kecamatan</label>
-                    <select
-                      value={uAddress.districtId}
-                      disabled={!uAddress.regencyId}
-                      onChange={(e) => handleDistrictChange(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
-                    >
-                      <option value="">Pilih Kecamatan...</option>
-                      {districts.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    <div className="col-span-2">
-                      <label className="block text-xs font-medium">Kelurahan / Desa</label>
-                      <select
-                        value={uAddress.villageId}
-                        disabled={!uAddress.districtId}
-                        onChange={(e) => handleVillageChange(e.target.value)}
-                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
-                      >
-                        <option value="">Pilih Kelurahan...</option>
-                        {villages.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium">Kode Pos</label>
-                      <input
-                        type="text"
-                        value={uAddress.postalCode}
-                        onChange={(e) =>
-                          setUAddress((prev) => ({ ...prev, postalCode: e.target.value }))
-                        }
-                        placeholder="40152"
-                        className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium">
-                    Alamat Jalan / Detail (No. Rumah, RT/RW, Patokan)
-                  </label>
-                  <input
-                    type="text"
-                    value={uAddress.streetAddress}
-                    onChange={(e) =>
-                      setUAddress((prev) => ({ ...prev, streetAddress: e.target.value }))
-                    }
-                    placeholder="Jl. Merdeka No. 10, RT 02/RW 04"
-                    className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
-                  />
-                </div>
-              </div>
-
-              {/* Section 3: Market (Lini Bisnis) & Settingan Diskon */}
-              <div className="space-y-3 rounded-lg border border-[#E6E8EC] p-4 dark:border-slate-800">
-                <div className="text-xs font-semibold text-[#1D2129] dark:text-white">
-                  Market (Lini Bisnis) &amp; Settingan Diskon
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                    Pilih Market (berasal dari Lini Bisnis)
-                  </label>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {businessLines.map((bl) => {
-                      const active = uMarkets.includes(bl.key);
-                      return (
-                        <button
-                          key={bl.id}
-                          type="button"
-                          onClick={() => toggleMarket(bl.key)}
-                          className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                            active
-                              ? 'border-[#1677FF] bg-[#E6F4FF] text-[#1677FF] dark:bg-blue-950/50 dark:text-blue-400'
-                              : 'border-[#E6E8EC] bg-white text-slate-600 hover:bg-[#F5F6F8] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                          }`}
-                        >
-                          {active ? `✓ ${bl.name}` : bl.name}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Default Discount Rule */}
-                <div className="rounded-lg bg-[#FAFAFB] p-3 dark:bg-slate-800/40">
-                  <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                    Settingan Diskon Default (berlaku bila Lini Bisnis tidak di-override)
-                  </div>
-                  <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-4">
-                    <div>
-                      <label className="block text-[11px] text-slate-500">Tipe Diskon</label>
-                      <select
-                        value={uDefaultDiscount.type}
-                        onChange={(e) =>
-                          setUDefaultDiscount((prev) => ({
-                            ...prev,
-                            type: e.target.value as DiscountType,
-                            value: e.target.value === 'none' ? 0 : prev.value,
-                          }))
-                        }
-                        className="mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-                      >
-                        <option value="none">Tanpa Diskon</option>
-                        <option value="percentage">Persentase (%)</option>
-                        <option value="fixed">Nominal (Rp)</option>
-                        <option value="tiered_percentage">Persentase Bertingkat (%)</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-500">
-                        {uDefaultDiscount.type === 'fixed' ? 'Nominal (Rp)' : 'Nilai (%)'}
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={uDefaultDiscount.type === 'fixed' ? undefined : 100}
-                        disabled={uDefaultDiscount.type === 'none'}
-                        value={uDefaultDiscount.value}
-                        onChange={(e) =>
-                          setUDefaultDiscount((prev) => ({
-                            ...prev,
-                            value: Number(e.target.value) || 0,
-                          }))
-                        }
-                        className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-2.5 py-1.5 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-500">Min. Belanja (Rp)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={10000}
-                        disabled={uDefaultDiscount.type === 'none'}
-                        value={uDefaultDiscount.minOrderAmount ?? ''}
-                        onChange={(e) =>
-                          setUDefaultDiscount((prev) => ({
-                            ...prev,
-                            minOrderAmount: e.target.value ? Number(e.target.value) : undefined,
-                          }))
-                        }
-                        placeholder="Opsional"
-                        className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-2.5 py-1.5 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-500">Maks. Potongan (Rp)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={10000}
-                        disabled={
-                          uDefaultDiscount.type === 'none' || uDefaultDiscount.type === 'fixed'
-                        }
-                        value={uDefaultDiscount.maxDiscountAmount ?? ''}
-                        onChange={(e) =>
-                          setUDefaultDiscount((prev) => ({
-                            ...prev,
-                            maxDiscountAmount: e.target.value ? Number(e.target.value) : undefined,
-                          }))
-                        }
-                        placeholder="Opsional"
-                        className="font-mono-tabular mt-1 w-full rounded-lg border border-[#E6E8EC] bg-white px-2.5 py-1.5 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Per-Business-Line Discount Overrides */}
-                {uMarkets.length > 0 && (
-                  <div className="space-y-2">
-                    <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                      Penentuan Diskon per Lini Bisnis ({uMarkets.length} Market dipilih)
-                    </div>
-                    <div className="space-y-2">
-                      {uMarkets.map((key) => {
-                        const bl = businessLines.find((b) => b.key === key);
-                        const customRule = uMarketDiscounts[key];
-                        const modeValue = customRule ? customRule.type : 'follow_default';
-                        return (
-                          <div
-                            key={key}
-                            className="grid grid-cols-1 items-end gap-2 rounded-lg border border-[#E6E8EC] p-2.5 sm:grid-cols-12 dark:border-slate-700"
-                          >
-                            <div className="sm:col-span-3">
-                              <div className="text-xs font-semibold text-[#1D2129] dark:text-white">
-                                {bl?.name || key}
-                              </div>
-                              <div className="font-mono-tabular text-[10px] text-slate-400">
-                                {bl?.invoicePrefix}
-                              </div>
-                            </div>
-                            <div className="sm:col-span-3">
-                              <label className="block text-[10px] text-slate-500">
-                                Aturan Diskon
-                              </label>
-                              <select
-                                value={modeValue}
-                                onChange={(e) => {
-                                  const next = e.target.value;
-                                  if (next === 'follow_default') {
-                                    updateMarketDiscount(key, null);
-                                  } else {
-                                    updateMarketDiscount(key, {
-                                      type: next as DiscountType,
-                                      value: next === 'none' ? 0 : customRule?.value || 0,
-                                    });
-                                  }
-                                }}
-                                className="mt-0.5 w-full rounded-md border border-[#E6E8EC] bg-white px-2 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
-                              >
-                                <option value="follow_default">Ikuti Default</option>
-                                <option value="none">Tanpa Diskon</option>
-                                <option value="percentage">Persentase (%)</option>
-                                <option value="fixed">Nominal (Rp)</option>
-                                <option value="tiered_percentage">Persentase Bertingkat (%)</option>
-                              </select>
-                            </div>
-                            <div className="sm:col-span-2">
-                              <label className="block text-[10px] text-slate-500">
-                                {customRule?.type === 'fixed' ? 'Nilai (Rp)' : 'Nilai (%)'}
-                              </label>
-                              <input
-                                type="number"
-                                min={0}
-                                max={customRule?.type === 'fixed' ? undefined : 100}
-                                disabled={!customRule || customRule.type === 'none'}
-                                value={customRule?.value ?? ''}
-                                onChange={(e) =>
-                                  updateMarketDiscount(key, {
-                                    value: Number(e.target.value) || 0,
-                                  })
-                                }
-                                placeholder="-"
-                                className="font-mono-tabular mt-0.5 w-full rounded-md border border-[#E6E8EC] bg-white px-2 py-1.5 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
-                              />
-                            </div>
-                            <div className="sm:col-span-2">
-                              <label className="block text-[10px] text-slate-500">
-                                Min. Belanja
-                              </label>
-                              <input
-                                type="number"
-                                min={0}
-                                step={10000}
-                                disabled={!customRule || customRule.type === 'none'}
-                                value={customRule?.minOrderAmount ?? ''}
-                                onChange={(e) =>
-                                  updateMarketDiscount(key, {
-                                    minOrderAmount: e.target.value
-                                      ? Number(e.target.value)
-                                      : undefined,
-                                  })
-                                }
-                                placeholder="Opsional"
-                                className="font-mono-tabular mt-0.5 w-full rounded-md border border-[#E6E8EC] bg-white px-2 py-1.5 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
-                              />
-                            </div>
-                            <div className="sm:col-span-2">
-                              <label className="block text-[10px] text-slate-500">
-                                Maks. Potongan
-                              </label>
-                              <input
-                                type="number"
-                                min={0}
-                                step={10000}
-                                disabled={
-                                  !customRule ||
-                                  customRule.type === 'none' ||
-                                  customRule.type === 'fixed'
-                                }
-                                value={customRule?.maxDiscountAmount ?? ''}
-                                onChange={(e) =>
-                                  updateMarketDiscount(key, {
-                                    maxDiscountAmount: e.target.value
-                                      ? Number(e.target.value)
-                                      : undefined,
-                                  })
-                                }
-                                placeholder="Opsional"
-                                className="font-mono-tabular mt-0.5 w-full rounded-md border border-[#E6E8EC] bg-white px-2 py-1.5 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800"
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setUserModalOpen(false)}
-                  className="rounded-lg border border-[#E6E8EC] px-4 py-2 text-xs font-medium dark:border-slate-700"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingUser}
-                  className="rounded-lg bg-[#1677FF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0958D9] disabled:opacity-60"
-                >
-                  {savingUser ? 'Menyimpan...' : editingUser ? 'Simpan Perubahan' : 'Buat Akun'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       {/* Set Password Modal */}
       {resetUser && (
@@ -1432,6 +2144,7 @@ export function UsersManagementSection({
                     Mendukung Excel .xls / .xlsx, CSV, &amp; JSON · Kolom Role:{' '}
                     <span className="font-mono-tabular">super_admin</span>,{' '}
                     <span className="font-mono-tabular">admin</span>,{' '}
+                    <span className="font-mono-tabular">partner_group</span>,{' '}
                     <span className="font-mono-tabular">partner</span>,{' '}
                     <span className="font-mono-tabular">client</span>
                   </div>

@@ -48,6 +48,7 @@ interface SalesInvoiceCrudProps {
 const USER_ROLE_LABELS: Record<UserRole, string> = {
   super_admin: 'Super Admin',
   admin: 'Admin',
+  partner_group: 'Partner Grup',
   partner: 'Partner',
   client: 'Client',
 };
@@ -1016,6 +1017,15 @@ export function SalesInvoiceCrud({
                     : 'Penjualan Reguler'}
                 </span>
               </div>
+              {detailInvoice.resellerName && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Reseller Penginput</span>
+                  <span className="font-medium text-[#1677FF] dark:text-blue-400">
+                    {detailInvoice.resellerName}
+                    {detailInvoice.resellerCode ? ` (${detailInvoice.resellerCode})` : ''}
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-400">Source</span>
                 <span className="inline-flex items-center gap-1.5 text-right font-medium text-slate-700 dark:text-slate-200">
@@ -1441,6 +1451,12 @@ export function SalesInvoiceCrud({
                           <div className="mt-0.5 text-[11px] font-medium text-[#1677FF] dark:text-blue-400">
                             Mempelai: {inv.clientName}
                             {inv.wpPostId ? ` · WP #${inv.wpPostId}` : ''}
+                          </div>
+                        )}
+                        {inv.resellerName && (
+                          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                            Reseller: {inv.resellerName}
+                            {inv.resellerCode ? ` (${inv.resellerCode})` : ''}
                           </div>
                         )}
                       </td>

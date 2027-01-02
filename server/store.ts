@@ -9,6 +9,7 @@ import type {
   BusinessSettings,
   CashBankAccount,
   CashBankAccountType,
+  CommissionPayoutRequest,
   CommissionRecord,
   CostCategory,
   CostEntry,
@@ -860,6 +861,7 @@ function buildInitialState(): StoreState {
     expenseActivities: DEFAULT_EXPENSE_ACTIVITIES.map((a) => ({ ...a })),
     expenseTransactions: [],
     commissions,
+    commissionPayouts: [],
     salesTargets: [],
     media,
     notifications,
@@ -919,6 +921,10 @@ class StoreRepository {
     }
     if (!Array.isArray(next.commissions)) {
       next.commissions = [];
+      patched = true;
+    }
+    if (!Array.isArray(next.commissionPayouts)) {
+      next.commissionPayouts = [];
       patched = true;
     }
     if (!Array.isArray(next.costs)) {
@@ -1186,6 +1192,157 @@ class StoreRepository {
     return invoiceNumber;
   }
 
+  private isPartnerLikeRole(role?: UserRole): boolean {
+    return role === 'partner' || role === 'partner_group';
+  }
+
+  private findActivePartnerLikeByEmail(email?: string): StoredUser | undefined {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    if (!cleanEmail) return undefined;
+    return this.state.users.find(
+      (u) =>
+        u.isActive &&
+        this.isPartnerLikeRole(u.role) &&
+        u.email.trim().toLowerCase() === cleanEmail,
+    );
+  }
+
+  private resolvePartnerGroupAndReseller(
+    partnerInput?: StoredUser,
+    actorUser?: PublicUser,
+  ): {
+    assignedPartner?: StoredUser;
+    reseller?: StoredUser;
+    effectiveCommissionRatePct: number;
+  } {
+    let partner = partnerInput;
+    if (!partner && this.isPartnerLikeRole(actorUser?.role)) {
+      partner = this.state.users.find((u) => u.id === actorUser!.id);
+    }
+    if (!partner && actorUser?.email) {
+      partner = this.state.users.find(
+        (u) => u.email.toLowerCase() === actorUser.email.toLowerCase() && this.isPartnerLikeRole(u.role),
+      );
+    }
+    if (!partner) {
+      return { assignedPartner: undefined, reseller: undefined, effectiveCommissionRatePct: 15 };
+    }
+
+    if (partner.role === 'partner_group') {
+      return {
+        assignedPartner: partner,
+        reseller: undefined,
+        effectiveCommissionRatePct: partner.commissionRatePct ?? 15,
+      };
+    }
+
+    let parentLeader: StoredUser | undefined;
+    if (partner.parentPartnerId) {
+      parentLeader = this.state.users.find(
+        (u) =>
+          u.id === partner.parentPartnerId &&
+          (u.role === 'partner_group' || (u.role === 'partner' && u.isGroupLeader)),
+      );
+    }
+    if (!parentLeader && partner.parentPartnerCode) {
+      const pCode = partner.parentPartnerCode.trim().toUpperCase();
+      parentLeader = this.state.users.find(
+        (u) =>
+          (u.role === 'partner_group' || (u.role === 'partner' && u.isGroupLeader)) &&
+          u.partnerCode?.toUpperCase() === pCode,
+      );
+    }
+
+    if (parentLeader && parentLeader.id !== partner.id) {
+      const basePct = parentLeader.commissionRatePct ?? 15;
+      const extraCashback = parentLeader.resellerCashbackPct ?? 0;
+      return {
+        assignedPartner: parentLeader,
+        reseller: partner,
+        effectiveCommissionRatePct: basePct + extraCashback,
+      };
+    }
+
+    return {
+      assignedPartner: partner,
+      reseller: undefined,
+      effectiveCommissionRatePct: partner.commissionRatePct ?? 15,
+    };
+  }
+
+  private findPartnerGroupOwner(
+    partner: StoredUser,
+    excludeGroupId?: string,
+    excludeGroupCodeUpper?: string,
+  ): StoredUser | undefined {
+    const rawParentId = partner.parentPartnerId?.trim();
+    const rawParentCode = partner.parentPartnerCode?.trim().toUpperCase();
+    if (!rawParentId && !rawParentCode) return undefined;
+    return this.state.users.find((u) => {
+      if (u.id === partner.id) return false;
+      if (excludeGroupId && u.id === excludeGroupId) return false;
+      const isGroupOwner = u.role === 'partner_group' || (u.role === 'partner' && u.isGroupLeader);
+      if (!isGroupOwner) return false;
+      if (excludeGroupCodeUpper && u.partnerCode?.trim().toUpperCase() === excludeGroupCodeUpper) {
+        return false;
+      }
+      return Boolean(
+        (rawParentId && u.id === rawParentId) ||
+          (rawParentCode && u.partnerCode?.trim().toUpperCase() === rawParentCode),
+      );
+    });
+  }
+
+  private assertSubResellersEligible(
+    subResellerIds: string[],
+    targetGroupId?: string,
+    previousPartnerCode?: string,
+  ): void {
+    const prevCodeUpper = previousPartnerCode?.trim().toUpperCase();
+    for (const rawId of subResellerIds) {
+      const rid = rawId.trim();
+      if (!rid || (targetGroupId && rid === targetGroupId)) continue;
+      const reseller = this.state.users.find((u) => u.id === rid && u.role === 'partner');
+      if (!reseller) continue;
+      const existingGroup = this.findPartnerGroupOwner(reseller, targetGroupId, prevCodeUpper);
+      if (existingGroup) {
+        throw new Error(
+          `Partner Reseller ${reseller.name} (${reseller.userCode}) sudah tergabung di Partner Grup ${existingGroup.name} dan tidak diperbolehkan bergabung ke 2 atau lebih grup.`,
+        );
+      }
+    }
+  }
+
+  private syncSubResellerMemberships(
+    groupUser: StoredUser,
+    subResellerIds: string[],
+    previousPartnerCode?: string,
+  ): void {
+    const selectedSet = new Set(subResellerIds.map((id) => id.trim()).filter(Boolean));
+    selectedSet.delete(groupUser.id);
+    const oldCodeUpper = previousPartnerCode?.trim().toUpperCase();
+    const newCodeUpper = groupUser.partnerCode?.trim().toUpperCase();
+
+    for (const u of this.state.users) {
+      if (u.id === groupUser.id || u.role !== 'partner') continue;
+      const wasLinked =
+        u.parentPartnerId === groupUser.id ||
+        (oldCodeUpper && u.parentPartnerCode?.toUpperCase() === oldCodeUpper) ||
+        (newCodeUpper && u.parentPartnerCode?.toUpperCase() === newCodeUpper);
+
+      if (selectedSet.has(u.id)) {
+        const conflictGroup = this.findPartnerGroupOwner(u, groupUser.id, oldCodeUpper);
+        if (!conflictGroup) {
+          u.parentPartnerId = groupUser.id;
+          u.parentPartnerCode = groupUser.partnerCode;
+        }
+      } else if (wasLinked) {
+        u.parentPartnerId = undefined;
+        u.parentPartnerCode = undefined;
+      }
+    }
+  }
+
   private buildSalesRecordsFromOrder(
     order: OrderRecord,
     opts: {
@@ -1283,6 +1440,9 @@ class StoreRepository {
         partnerCode: order.partnerCode,
         partnerId: order.partnerId,
         partnerName: order.partnerName,
+        resellerId: order.resellerId,
+        resellerCode: order.resellerCode,
+        resellerName: order.resellerName,
         source: 'checkout',
         items: salesItems.map((it) => ({ ...it })),
         subtotalAmount,
@@ -1318,6 +1478,9 @@ class StoreRepository {
       partnerCode: order.partnerCode,
       partnerId: order.partnerId,
       partnerName: order.partnerName,
+      resellerId: order.resellerId,
+      resellerCode: order.resellerCode,
+      resellerName: order.resellerName,
       source: salesOrder.source || 'checkout',
       items: salesItems.map((it) => ({ ...it })),
       subtotalAmount,
@@ -2006,6 +2169,11 @@ class StoreRepository {
     marketDiscounts?: Record<string, Partial<UserDiscountRule>>;
     partnerCode?: string;
     commissionRatePct?: number;
+    isGroupLeader?: boolean;
+    parentPartnerCode?: string;
+    parentPartnerId?: string;
+    resellerCashbackPct?: number;
+    subResellerIds?: string[];
   }): Promise<PublicUser> {
     await this.init();
     const cleanEmail = input.email.trim().toLowerCase();
@@ -2013,9 +2181,12 @@ class StoreRepository {
       throw new Error('Email sudah digunakan oleh akun lain.');
     }
 
+    const isPartner = this.isPartnerLikeRole(input.role);
+    const isGroupRole = input.role === 'partner_group';
     let finalPartnerCode = input.partnerCode?.trim().toUpperCase();
-    if (input.role === 'partner' && !finalPartnerCode) {
-      finalPartnerCode = `PARTNER-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    if (isPartner && !finalPartnerCode) {
+      const prefix = isGroupRole ? 'GRUP' : 'PARTNER';
+      finalPartnerCode = `${prefix}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
     }
 
     if (
@@ -2030,6 +2201,30 @@ class StoreRepository {
       ? Array.from(new Set(input.marketBusinessLineKeys.filter((k) => validLineKeys.has(k))))
       : [];
 
+    let resolvedParentId: string | undefined;
+    let resolvedParentCode: string | undefined;
+    if (input.role === 'partner') {
+      const rawParentId = input.parentPartnerId?.trim();
+      const rawParentCode = input.parentPartnerCode?.trim().toUpperCase();
+      const parentUser = rawParentId
+        ? this.state.users.find((u) => u.id === rawParentId && this.isPartnerLikeRole(u.role))
+        : rawParentCode
+          ? this.state.users.find(
+              (u) => this.isPartnerLikeRole(u.role) && u.partnerCode?.toUpperCase() === rawParentCode,
+            )
+          : undefined;
+      if (parentUser) {
+        resolvedParentId = parentUser.id;
+        resolvedParentCode = parentUser.partnerCode;
+      } else if (rawParentCode) {
+        resolvedParentCode = rawParentCode;
+      }
+    }
+
+    if (isGroupRole && Array.isArray(input.subResellerIds)) {
+      this.assertSubResellersEligible(input.subResellerIds);
+    }
+
     const created: StoredUser = {
       id: `usr-${crypto.randomUUID().slice(0, 8)}`,
       userCode: this.generateNextUserCode(),
@@ -2043,14 +2238,24 @@ class StoreRepository {
       marketBusinessLineKeys: cleanMarkets,
       discountSetting: this.sanitizeDiscountRule(input.discountSetting),
       marketDiscounts: this.sanitizeMarketDiscounts(input.marketDiscounts),
-      partnerCode: input.role === 'partner' ? finalPartnerCode : undefined,
-      commissionRatePct:
-        input.role === 'partner' ? Math.max(0, Math.min(50, input.commissionRatePct ?? 15)) : undefined,
+      partnerCode: isPartner ? finalPartnerCode : undefined,
+      commissionRatePct: isPartner
+        ? Math.max(0, Math.min(50, input.commissionRatePct ?? 15))
+        : undefined,
+      isGroupLeader: isGroupRole || (input.role === 'partner' && Boolean(input.isGroupLeader)),
+      parentPartnerCode: resolvedParentCode,
+      parentPartnerId: resolvedParentId,
+      resellerCashbackPct: isGroupRole
+        ? Math.max(0, Math.min(50, input.resellerCashbackPct ?? 0))
+        : 0,
       passwordHash: hashPassword(input.password),
       isActive: true,
       createdAt: new Date().toISOString(),
     };
     this.state.users.unshift(created);
+    if (isGroupRole && Array.isArray(input.subResellerIds)) {
+      this.syncSubResellerMemberships(created, input.subResellerIds);
+    }
     await this.persist();
     return this.toPublicUser(created);
   }
@@ -2173,12 +2378,59 @@ class StoreRepository {
       marketDiscounts?: Record<string, Partial<UserDiscountRule>>;
       commissionRatePct?: number;
       partnerCode?: string;
+      isGroupLeader?: boolean;
+      parentPartnerCode?: string;
+      parentPartnerId?: string;
+      resellerCashbackPct?: number;
+      subResellerIds?: string[];
       newPassword?: string;
     },
   ): Promise<PublicUser> {
     await this.init();
     const user = this.state.users.find((u) => u.id === id);
     if (!user) throw new Error('Pengguna tidak ditemukan.');
+    const previousRole = user.role;
+    const previousPartnerCode = user.partnerCode;
+    const targetRole = patch.role ?? user.role;
+
+    if (targetRole === 'partner_group' && Array.isArray(patch.subResellerIds)) {
+      this.assertSubResellersEligible(patch.subResellerIds, user.id, previousPartnerCode);
+    }
+    if (
+      targetRole === 'partner' &&
+      (patch.parentPartnerId !== undefined || patch.parentPartnerCode !== undefined)
+    ) {
+      const rawParentId = patch.parentPartnerId?.trim();
+      const rawParentCode = patch.parentPartnerCode?.trim().toUpperCase();
+      if (rawParentId || rawParentCode) {
+        const existingGroup = this.findPartnerGroupOwner(user);
+        if (existingGroup) {
+          const requestedParent = rawParentId
+            ? this.state.users.find(
+                (u) => u.id === rawParentId && u.id !== user.id && this.isPartnerLikeRole(u.role),
+              )
+            : rawParentCode
+              ? this.state.users.find(
+                  (u) =>
+                    u.id !== user.id &&
+                    this.isPartnerLikeRole(u.role) &&
+                    u.partnerCode?.toUpperCase() === rawParentCode,
+                )
+              : undefined;
+          const isDifferentGroup = requestedParent
+            ? requestedParent.id !== existingGroup.id
+            : Boolean(
+                rawParentCode &&
+                  rawParentCode !== existingGroup.partnerCode?.trim().toUpperCase(),
+              );
+          if (isDifferentGroup) {
+            throw new Error(
+              `Partner Reseller ${user.name} (${user.userCode}) sudah tergabung di Partner Grup ${existingGroup.name}. Lepaskan dari grup tersebut terlebih dahulu sebelum bergabung ke grup lain.`,
+            );
+          }
+        }
+      }
+    }
 
     if (patch.email !== undefined) {
       const nextEmail = patch.email.trim().toLowerCase();
@@ -2214,8 +2466,73 @@ class StoreRepository {
       user.commissionRatePct = Math.max(0, Math.min(50, patch.commissionRatePct));
     }
     if (patch.partnerCode !== undefined && patch.partnerCode.trim()) {
-      user.partnerCode = patch.partnerCode.trim().toUpperCase();
+      const nextCode = patch.partnerCode.trim().toUpperCase();
+      if (
+        this.state.users.some((u) => u.id !== id && u.partnerCode?.toUpperCase() === nextCode)
+      ) {
+        throw new Error('Kode Partner sudah digunakan oleh akun lain.');
+      }
+      user.partnerCode = nextCode;
+    } else if (this.isPartnerLikeRole(user.role) && !user.partnerCode) {
+      const prefix = user.role === 'partner_group' ? 'GRUP' : 'PARTNER';
+      user.partnerCode = `${prefix}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
     }
+
+    if (user.role === 'partner_group') {
+      user.isGroupLeader = true;
+      user.parentPartnerCode = undefined;
+      user.parentPartnerId = undefined;
+      if (patch.resellerCashbackPct !== undefined) {
+        user.resellerCashbackPct = Math.max(0, Math.min(50, patch.resellerCashbackPct));
+      }
+      if (Array.isArray(patch.subResellerIds)) {
+        this.syncSubResellerMemberships(user, patch.subResellerIds, previousPartnerCode);
+      } else if (previousPartnerCode && user.partnerCode && previousPartnerCode !== user.partnerCode) {
+        for (const member of this.state.users) {
+          if (member.parentPartnerId === user.id) {
+            member.parentPartnerCode = user.partnerCode;
+          }
+        }
+      }
+    } else if (user.role === 'partner') {
+      user.isGroupLeader = false;
+      user.resellerCashbackPct = 0;
+      if (previousRole === 'partner_group') {
+        this.syncSubResellerMemberships(user, [], previousPartnerCode);
+      }
+      if (patch.parentPartnerId !== undefined || patch.parentPartnerCode !== undefined) {
+        const rawParentId = patch.parentPartnerId?.trim();
+        const rawParentCode = patch.parentPartnerCode?.trim().toUpperCase();
+        if (!rawParentId && !rawParentCode) {
+          user.parentPartnerId = undefined;
+          user.parentPartnerCode = undefined;
+        } else {
+          const parentUser = rawParentId
+            ? this.state.users.find(
+                (u) => u.id === rawParentId && u.id !== user.id && this.isPartnerLikeRole(u.role),
+              )
+            : rawParentCode
+              ? this.state.users.find(
+                  (u) =>
+                    u.id !== user.id &&
+                    this.isPartnerLikeRole(u.role) &&
+                    u.partnerCode?.toUpperCase() === rawParentCode,
+                )
+              : undefined;
+          user.parentPartnerId = parentUser?.id || rawParentId || undefined;
+          user.parentPartnerCode = parentUser?.partnerCode || rawParentCode || undefined;
+        }
+      }
+    } else {
+      user.isGroupLeader = false;
+      user.parentPartnerCode = undefined;
+      user.parentPartnerId = undefined;
+      user.resellerCashbackPct = 0;
+      if (previousRole === 'partner_group') {
+        this.syncSubResellerMemberships(user, [], previousPartnerCode);
+      }
+    }
+
     if (patch.newPassword && patch.newPassword.trim().length >= 6) {
       user.passwordHash = hashPassword(patch.newPassword.trim());
     }
@@ -2262,6 +2579,7 @@ class StoreRepository {
       if (!val) return null;
       if (val === 'super_admin' || val === 'superadmin') return 'super_admin';
       if (val === 'admin' || val === 'admin_operasional' || val === 'administrator') return 'admin';
+      if (val === 'partner_group' || val === 'partner_grup' || val === 'grup_partner') return 'partner_group';
       if (val === 'partner' || val === 'partner_reseller' || val === 'reseller') return 'partner';
       if (val === 'client' || val === 'klien' || val === 'pelanggan' || val === 'customer') return 'client';
       return null;
@@ -2292,7 +2610,7 @@ class StoreRepository {
         errors.push({
           rowNumber,
           email: cleanEmail,
-          reason: `Role "${rawRoleStr}" tidak valid (gunakan super_admin, admin, partner, atau client).`,
+          reason: `Role "${rawRoleStr}" tidak valid (gunakan super_admin, admin, partner_group, partner, atau client).`,
         });
         continue;
       }
@@ -2364,16 +2682,20 @@ class StoreRepository {
         if (row.marketDiscounts) {
           existing.marketDiscounts = this.sanitizeMarketDiscounts(row.marketDiscounts);
         }
-        if (existing.role === 'partner') {
+        if (this.isPartnerLikeRole(existing.role)) {
           if (cleanPartnerCode) {
             existing.partnerCode = cleanPartnerCode;
           } else if (!existing.partnerCode) {
-            existing.partnerCode = `PARTNER-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+            const prefix = existing.role === 'partner_group' ? 'GRUP' : 'PARTNER';
+            existing.partnerCode = `${prefix}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
           }
           if (typeof row.commissionRatePct === 'number' && Number.isFinite(row.commissionRatePct)) {
             existing.commissionRatePct = Math.max(0, Math.min(50, row.commissionRatePct));
           } else if (existing.commissionRatePct === undefined) {
             existing.commissionRatePct = 15;
+          }
+          if (existing.role === 'partner_group') {
+            existing.isGroupLeader = true;
           }
         }
         if (row.password && row.password.trim().length >= 6) {
@@ -2392,10 +2714,12 @@ class StoreRepository {
         }
 
         const targetRole: UserRole = normalizedRole ?? 'client';
-        let finalPartnerCode = targetRole === 'partner' ? cleanPartnerCode : undefined;
-        if (targetRole === 'partner' && !finalPartnerCode) {
+        const isPartnerTarget = this.isPartnerLikeRole(targetRole);
+        let finalPartnerCode = isPartnerTarget ? cleanPartnerCode : undefined;
+        if (isPartnerTarget && !finalPartnerCode) {
+          const prefix = targetRole === 'partner_group' ? 'GRUP' : 'PARTNER';
           do {
-            finalPartnerCode = `PARTNER-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+            finalPartnerCode = `${prefix}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
           } while (this.state.users.some((u) => u.partnerCode?.toUpperCase() === finalPartnerCode));
         } else if (
           finalPartnerCode &&
@@ -2438,19 +2762,20 @@ class StoreRepository {
           discountSetting: this.sanitizeDiscountRule(row.discountSetting),
           marketDiscounts: this.sanitizeMarketDiscounts(row.marketDiscounts),
           partnerCode: finalPartnerCode,
-          commissionRatePct:
-            targetRole === 'partner'
-              ? Math.max(
-                  0,
-                  Math.min(
-                    50,
-                    typeof row.commissionRatePct === 'number' &&
-                      Number.isFinite(row.commissionRatePct)
-                      ? row.commissionRatePct
-                      : 15,
-                  ),
-                )
-              : undefined,
+          commissionRatePct: isPartnerTarget
+            ? Math.max(
+                0,
+                Math.min(
+                  50,
+                  typeof row.commissionRatePct === 'number' &&
+                    Number.isFinite(row.commissionRatePct)
+                    ? row.commissionRatePct
+                    : 15,
+                ),
+              )
+            : undefined,
+          isGroupLeader: targetRole === 'partner_group',
+          resellerCashbackPct: 0,
           passwordHash: hashPassword(rowPass),
           isActive: row.isActive ?? true,
           createdAt: nowIso,
@@ -2903,7 +3228,7 @@ class StoreRepository {
       businessLines: this.state.businessLines,
       products: this.state.products.filter((p) => p.isActive),
       partnerCodes: this.state.users
-        .filter((u) => u.role === 'partner' && u.isActive && u.partnerCode)
+        .filter((u) => this.isPartnerLikeRole(u.role) && u.isActive && u.partnerCode)
         .map((u) => ({ code: u.partnerCode!, name: u.name })),
       paymentMethods: (this.state.cashBankAccounts || []).filter(
         (acc) => acc.isActive && acc.showInCatalog,
@@ -3183,15 +3508,23 @@ class StoreRepository {
       }
     }
 
-    let partner: StoredUser | undefined;
+    let initialPartner: StoredUser | undefined = this.findActivePartnerLikeByEmail(
+      input.clientEmail,
+    );
     const cleanCode = input.partnerCode?.trim().toUpperCase();
-    if (cleanCode) {
-      partner = this.state.users.find(
-        (u) => u.role === 'partner' && u.isActive && u.partnerCode?.toUpperCase() === cleanCode,
+    if (!initialPartner && cleanCode) {
+      initialPartner = this.state.users.find(
+        (u) =>
+          this.isPartnerLikeRole(u.role) &&
+          u.isActive &&
+          u.partnerCode?.toUpperCase() === cleanCode,
       );
-    } else if (input.actorUser?.role === 'partner') {
-      partner = this.state.users.find((u) => u.id === input.actorUser!.id);
+    } else if (!initialPartner && this.isPartnerLikeRole(input.actorUser?.role)) {
+      initialPartner = this.state.users.find((u) => u.id === input.actorUser!.id);
     }
+
+    const { assignedPartner: partner, reseller, effectiveCommissionRatePct } =
+      this.resolvePartnerGroupAndReseller(initialPartner, input.actorUser);
 
     const grossSubtotal = resolvedItems.reduce((sum, it) => sum + it.subtotal, 0);
     const totalAmount = Math.max(0, grossSubtotal - discountAmount);
@@ -3199,7 +3532,7 @@ class StoreRepository {
     const totalQty = resolvedItems.reduce((sum, it) => sum + it.qty, 0);
     const rawCommission = partner
       ? resolvedItems.reduce((sum, it) => {
-          const pct = partner!.commissionRatePct ?? it.product.partnerCommissionPct;
+          const pct = effectiveCommissionRatePct ?? it.product.partnerCommissionPct;
           return sum + Math.round((it.subtotal * pct) / 100);
         }, 0)
       : 0;
@@ -3266,6 +3599,9 @@ class StoreRepository {
       partnerCode: partner?.partnerCode,
       partnerId: partner?.id,
       partnerName: partner?.name,
+      resellerId: reseller?.id,
+      resellerCode: reseller?.partnerCode,
+      resellerName: reseller?.name,
       quantity: totalQty,
       unitPrice: orderItems.length === 1 ? first.product.price : grossSubtotal,
       discountAmount,
@@ -3324,11 +3660,14 @@ class StoreRepository {
     if (user.role === 'super_admin' || user.role === 'admin') {
       return this.state.orders;
     }
-    if (user.role === 'partner') {
+    if (this.isPartnerLikeRole(user.role)) {
       return this.state.orders.filter(
         (o) =>
           o.partnerId === user.id ||
-          (user.partnerCode && o.partnerCode?.toUpperCase() === user.partnerCode.toUpperCase()),
+          o.resellerId === user.id ||
+          (user.partnerCode &&
+            (o.partnerCode?.toUpperCase() === user.partnerCode.toUpperCase() ||
+              o.resellerCode?.toUpperCase() === user.partnerCode.toUpperCase())),
       );
     }
     return this.state.orders.filter(
@@ -3483,6 +3822,9 @@ class StoreRepository {
             partnerId: order.partnerId,
             partnerName: order.partnerName || 'Partner',
             partnerCode: order.partnerCode,
+            resellerId: order.resellerId,
+            resellerCode: order.resellerCode,
+            resellerName: order.resellerName,
             orderId: order.id,
             invoiceNumber: order.invoiceNumber,
             businessLineName: order.businessLineName,
@@ -3491,6 +3833,7 @@ class StoreRepository {
             commissionPct: pct,
             commissionAmount: order.commissionAmount,
             status: 'approved',
+            savingMode: 'saved',
             createdAt: order.paidAt,
           });
         }
@@ -4294,7 +4637,7 @@ class StoreRepository {
     if (user.role === 'super_admin' || user.role === 'admin') {
       return this.state.commissions;
     }
-    if (user.role === 'partner') {
+    if (this.isPartnerLikeRole(user.role)) {
       return this.state.commissions.filter(
         (c) =>
           c.partnerId === user.id ||
@@ -4309,9 +4652,478 @@ class StoreRepository {
     const record = this.state.commissions.find((c) => c.id === commissionId);
     if (!record) throw new Error('Data komisi tidak ditemukan.');
     record.status = 'paid';
+    record.savingMode = 'paid';
     record.paidAt = new Date().toISOString();
     await this.persist();
     return record;
+  }
+
+  public async updateCommission(
+    commissionId: string,
+    patch: {
+      orderTotal?: number;
+      commissionPct?: number;
+      commissionAmount?: number;
+      resellerName?: string;
+      resellerCode?: string;
+      status?: 'approved' | 'paid';
+    },
+    actorUser: PublicUser,
+  ): Promise<CommissionRecord> {
+    await this.init();
+    if (actorUser.role !== 'super_admin') {
+      throw new Error('Hanya Super Admin yang dapat mengubah data komisi.');
+    }
+    const record = this.state.commissions.find((c) => c.id === commissionId);
+    if (!record) throw new Error('Data komisi tidak ditemukan.');
+
+    if (patch.orderTotal !== undefined) {
+      const nextOrderTotal = Math.max(0, Math.round(Number(patch.orderTotal) || 0));
+      record.orderTotal = nextOrderTotal;
+    }
+    if (patch.commissionPct !== undefined) {
+      const nextPct = Math.max(0, Math.min(100, Number(patch.commissionPct) || 0));
+      record.commissionPct = Math.round(nextPct * 100) / 100;
+    }
+    if (patch.commissionAmount !== undefined) {
+      const nextAmount = Math.max(0, Math.round(Number(patch.commissionAmount) || 0));
+      record.commissionAmount = nextAmount;
+    } else if (patch.orderTotal !== undefined || patch.commissionPct !== undefined) {
+      record.commissionAmount = Math.round((record.orderTotal * record.commissionPct) / 100);
+    }
+
+    if (patch.resellerName !== undefined) {
+      record.resellerName = patch.resellerName.trim() || undefined;
+    }
+    if (patch.resellerCode !== undefined) {
+      record.resellerCode = patch.resellerCode.trim().toUpperCase() || undefined;
+    }
+
+    if (patch.status === 'approved' && record.status === 'paid') {
+      record.status = 'approved';
+      record.savingMode = 'saved';
+      record.paidAt = undefined;
+      record.payoutRequestId = undefined;
+    } else if (patch.status === 'paid' && record.status !== 'paid') {
+      record.status = 'paid';
+      record.savingMode = 'paid';
+      record.paidAt = new Date().toISOString();
+    }
+
+    // Keep linked pending payout request amount synced if commission amount changed
+    if (record.payoutRequestId) {
+      const linkedPayout = (this.state.commissionPayouts || []).find(
+        (p) => p.id === record.payoutRequestId && p.status === 'pending',
+      );
+      if (linkedPayout) {
+        const linkedItems = this.state.commissions.filter((c) =>
+          linkedPayout.commissionIds.includes(c.id),
+        );
+        linkedPayout.amount = linkedItems.reduce((sum, c) => sum + c.commissionAmount, 0);
+        linkedPayout.updatedAt = new Date().toISOString();
+      }
+    }
+
+    await this.persist();
+    return record;
+  }
+
+  public async deleteCommission(commissionId: string, actorUser: PublicUser): Promise<void> {
+    await this.init();
+    if (actorUser.role !== 'super_admin') {
+      throw new Error('Hanya Super Admin yang dapat menghapus data komisi.');
+    }
+    const existing = this.state.commissions.find((c) => c.id === commissionId);
+    if (!existing) throw new Error('Data komisi tidak ditemukan.');
+
+    this.state.commissions = this.state.commissions.filter((c) => c.id !== commissionId);
+
+    if (Array.isArray(this.state.commissionPayouts)) {
+      const nextPayouts: CommissionPayoutRequest[] = [];
+      for (const p of this.state.commissionPayouts) {
+        if (!p.commissionIds.includes(commissionId)) {
+          nextPayouts.push(p);
+          continue;
+        }
+        const remainingIds = p.commissionIds.filter((id) => id !== commissionId);
+        if (remainingIds.length === 0) {
+          continue;
+        }
+        const remainingAmount = this.state.commissions
+          .filter((c) => remainingIds.includes(c.id))
+          .reduce((sum, c) => sum + c.commissionAmount, 0);
+        nextPayouts.push({
+          ...p,
+          commissionIds: remainingIds,
+          amount: p.status === 'pending' ? remainingAmount : p.amount,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      this.state.commissionPayouts = nextPayouts;
+    }
+
+    await this.persist();
+  }
+
+  private generateNextCommissionPayoutNumber(now = new Date()): string {
+    const ym = `${now.getUTCFullYear()}${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+    const prefix = `WD${ym}`;
+    let maxSeq = 0;
+    const regex = new RegExp(`^WD${ym}(\\d{4,})$`, 'i');
+    for (const req of this.state.commissionPayouts || []) {
+      const m = regex.exec((req.requestNumber || '').trim());
+      if (m) {
+        const seq = Number.parseInt(m[1], 10);
+        if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+      }
+    }
+    return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+  }
+
+  public async listCommissionPayoutsForUser(user: PublicUser): Promise<CommissionPayoutRequest[]> {
+    await this.init();
+    if (!Array.isArray(this.state.commissionPayouts)) {
+      this.state.commissionPayouts = [];
+    }
+    if (user.role === 'super_admin' || user.role === 'admin') {
+      return this.state.commissionPayouts;
+    }
+    if (this.isPartnerLikeRole(user.role)) {
+      return this.state.commissionPayouts.filter(
+        (p) =>
+          p.partnerId === user.id ||
+          (user.partnerCode && p.partnerCode.toUpperCase() === user.partnerCode.toUpperCase()),
+      );
+    }
+    return [];
+  }
+
+  public async setCommissionSavingMode(
+    commissionId: string,
+    mode: 'saved',
+    actorUser: PublicUser,
+  ): Promise<CommissionRecord> {
+    await this.init();
+    const record = this.state.commissions.find((c) => c.id === commissionId);
+    if (!record) throw new Error('Data komisi tidak ditemukan.');
+
+    if (actorUser.role !== 'super_admin' && actorUser.role !== 'admin') {
+      const ownsRecord =
+        record.partnerId === actorUser.id ||
+        (actorUser.partnerCode &&
+          record.partnerCode.toUpperCase() === actorUser.partnerCode.toUpperCase());
+      if (!ownsRecord) {
+        throw new Error('Anda tidak memiliki akses ke data komisi ini.');
+      }
+    }
+    if (record.status === 'paid') {
+      throw new Error('Komisi yang sudah dicairkan tidak dapat diubah statusnya.');
+    }
+    if (record.savingMode === 'withdraw_requested' && record.payoutRequestId) {
+      const pendingReq = (this.state.commissionPayouts || []).find(
+        (p) => p.id === record.payoutRequestId && p.status === 'pending',
+      );
+      if (pendingReq) {
+        throw new Error(
+          `Komisi ini sedang dalam pengajuan pencairan (${pendingReq.requestNumber}) dan menunggu persetujuan Super Admin.`,
+        );
+      }
+    }
+    record.savingMode = mode;
+    record.payoutRequestId = undefined;
+    await this.persist();
+    return record;
+  }
+
+  public async createCommissionPayoutRequest(input: {
+    commissionIds: string[];
+    bankAccountInfo?: string;
+    notes?: string;
+    actorUser: PublicUser;
+  }): Promise<CommissionPayoutRequest> {
+    await this.init();
+    if (!Array.isArray(this.state.commissionPayouts)) {
+      this.state.commissionPayouts = [];
+    }
+    const cleanIds = Array.from(
+      new Set((input.commissionIds || []).map((id) => String(id).trim()).filter(Boolean)),
+    );
+    if (cleanIds.length === 0) {
+      throw new Error('Pilih minimal satu komisi untuk diajukan pencairannya.');
+    }
+
+    const targets = cleanIds
+      .map((id) => this.state.commissions.find((c) => c.id === id))
+      .filter((c): c is CommissionRecord => Boolean(c));
+    if (targets.length !== cleanIds.length) {
+      throw new Error('Sebagian data komisi yang dipilih tidak ditemukan.');
+    }
+
+    const firstPartnerId = targets[0].partnerId;
+    const firstPartnerCode = targets[0].partnerCode;
+    const firstPartnerName = targets[0].partnerName;
+    for (const cm of targets) {
+      if (
+        cm.partnerId !== firstPartnerId &&
+        cm.partnerCode.toUpperCase() !== firstPartnerCode.toUpperCase()
+      ) {
+        throw new Error('Semua komisi dalam satu pengajuan pencairan harus berasal dari Partner yang sama.');
+      }
+      if (cm.status === 'paid') {
+        throw new Error(`Komisi invoice ${cm.invoiceNumber} sudah dicairkan sebelumnya.`);
+      }
+      if (cm.savingMode === 'withdraw_requested' && cm.payoutRequestId) {
+        const activeReq = this.state.commissionPayouts.find(
+          (p) => p.id === cm.payoutRequestId && p.status === 'pending',
+        );
+        if (activeReq) {
+          throw new Error(
+            `Komisi invoice ${cm.invoiceNumber} sedang menunggu persetujuan pada pengajuan ${activeReq.requestNumber}.`,
+          );
+        }
+      }
+    }
+
+    if (input.actorUser.role !== 'super_admin' && input.actorUser.role !== 'admin') {
+      const ownsAll = targets.every(
+        (cm) =>
+          cm.partnerId === input.actorUser.id ||
+          (input.actorUser.partnerCode &&
+            cm.partnerCode.toUpperCase() === input.actorUser.partnerCode.toUpperCase()),
+      );
+      if (!ownsAll) {
+        throw new Error('Anda hanya diperbolehkan mengajukan pencairan untuk komisi milik akun sendiri.');
+      }
+    }
+
+    const amount = targets.reduce((sum, cm) => sum + cm.commissionAmount, 0);
+    if (amount <= 0) {
+      throw new Error('Total nominal komisi yang diajukan harus lebih dari Rp 0.');
+    }
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const created: CommissionPayoutRequest = {
+      id: `cwd-${crypto.randomUUID().slice(0, 8)}`,
+      requestNumber: this.generateNextCommissionPayoutNumber(now),
+      partnerId: firstPartnerId,
+      partnerName: firstPartnerName,
+      partnerCode: firstPartnerCode,
+      commissionIds: targets.map((c) => c.id),
+      amount,
+      payoutType: 'withdraw',
+      bankAccountInfo: input.bankAccountInfo?.trim() || undefined,
+      notes: input.notes?.trim() || undefined,
+      status: 'pending',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    for (const cm of targets) {
+      cm.savingMode = 'withdraw_requested';
+      cm.payoutRequestId = created.id;
+    }
+
+    this.state.commissionPayouts.unshift(created);
+    await this.persist();
+    return created;
+  }
+
+  public async approveCommissionPayoutRequest(
+    payoutId: string,
+    input: {
+      cashBankAccountId: string;
+      notes?: string;
+      transferProofUrl?: string;
+      actorUser: PublicUser;
+    },
+  ): Promise<{
+    payout: CommissionPayoutRequest;
+    commissions: CommissionRecord[];
+    expenseTransaction: ExpenseTransaction;
+  }> {
+    await this.init();
+    if (input.actorUser.role !== 'super_admin') {
+      throw new Error('Hanya Super Admin yang dapat menyetujui pencairan komisi dan mengeluarkan saldo.');
+    }
+    const payout = (this.state.commissionPayouts || []).find((p) => p.id === payoutId);
+    if (!payout) throw new Error('Data pengajuan pencairan komisi tidak ditemukan.');
+    if (payout.status !== 'pending') {
+      throw new Error('Pengajuan pencairan ini sudah diproses sebelumnya.');
+    }
+
+    const cashAccount = this.state.cashBankAccounts.find(
+      (acc) => acc.id === input.cashBankAccountId.trim(),
+    );
+    if (!cashAccount) {
+      throw new Error('Pilih Akun Kas & Bank sumber dana pencairan terlebih dahulu.');
+    }
+    if (typeof cashAccount.balance !== 'number') {
+      cashAccount.balance = 0;
+    }
+    if (cashAccount.balance < payout.amount) {
+      throw new Error(
+        `Saldo pada ${cashAccount.name} (${cashAccount.balance.toLocaleString('id-ID')}) tidak mencukupi untuk mencairkan ${payout.amount.toLocaleString('id-ID')}.`,
+      );
+    }
+
+    cashAccount.balance -= payout.amount;
+    const nowIso = new Date().toISOString();
+    const txDate = nowIso.slice(0, 10);
+    const cleanProofUrl = input.transferProofUrl?.trim() || undefined;
+    payout.status = 'approved';
+    payout.cashBankAccountId = cashAccount.id;
+    payout.cashBankAccountName = cashAccount.name;
+    payout.transferProofUrl = cleanProofUrl;
+    if (input.notes?.trim()) {
+      payout.notes = payout.notes
+        ? `${payout.notes} · Catatan Approval: ${input.notes.trim()}`
+        : input.notes.trim();
+    }
+    payout.approvedBy = input.actorUser.name;
+    payout.approvedAt = nowIso;
+    payout.updatedAt = nowIso;
+
+    const updatedCommissions: CommissionRecord[] = [];
+    const targetIds = new Set(payout.commissionIds);
+    for (const cm of this.state.commissions) {
+      if (targetIds.has(cm.id)) {
+        cm.status = 'paid';
+        cm.savingMode = 'paid';
+        cm.payoutRequestId = payout.id;
+        cm.paidAt = nowIso;
+        updatedCommissions.push(cm);
+      }
+    }
+
+    // Automatically record into /portal/expenses (ExpenseTransactions) with transfer proof
+    if (!Array.isArray(this.state.expenseTransactions)) {
+      this.state.expenseTransactions = [];
+    }
+    const blByName = new Map(
+      this.state.businessLines.map((bl) => [bl.name.trim().toLowerCase(), bl]),
+    );
+    const groupedByLine = new Map<
+      string,
+      { key: BusinessLineKey | 'holding'; name: string; amount: number; invoices: string[] }
+    >();
+    for (const cm of updatedCommissions) {
+      const matchedBl = blByName.get((cm.businessLineName || '').trim().toLowerCase());
+      const blKey: BusinessLineKey | 'holding' = matchedBl ? matchedBl.key : 'holding';
+      const blName = matchedBl ? matchedBl.name : 'Holding (Media Creative Digital)';
+      const cur = groupedByLine.get(blKey) ?? {
+        key: blKey,
+        name: blName,
+        amount: 0,
+        invoices: [],
+      };
+      cur.amount += cm.commissionAmount;
+      if (cm.invoiceNumber) cur.invoices.push(cm.invoiceNumber);
+      groupedByLine.set(blKey, cur);
+    }
+
+    const cashDisplayName = `${cashAccount.name} (${cashAccount.bankName})`;
+    const baseNoteParts: string[] = [];
+    if (payout.bankAccountInfo) baseNoteParts.push(`Rek: ${payout.bankAccountInfo}`);
+    if (payout.notes) baseNoteParts.push(payout.notes);
+
+    const expenseItems: ExpenseItem[] =
+      groupedByLine.size > 0
+        ? Array.from(groupedByLine.values()).map((grp, idx) => ({
+            id: `item-${Date.now()}-${idx}-${crypto.randomBytes(3).toString('hex')}`,
+            userName: payout.partnerName,
+            category: 'operasional',
+            activity: `Pencairan Komisi Partner Grup (${payout.requestNumber})`,
+            businessLineKey: grp.key,
+            businessLineName: grp.name,
+            cashBankAccountId: cashAccount.id,
+            cashBankAccountName: cashDisplayName,
+            amount: grp.amount,
+            notes: [
+              grp.invoices.length > 0 ? `Invoice: ${grp.invoices.join(', ')}` : '',
+              ...baseNoteParts,
+            ]
+              .filter(Boolean)
+              .join(' · '),
+            purchaseDate: txDate,
+            proofUrl: cleanProofUrl,
+          }))
+        : [
+            {
+              id: `item-${Date.now()}-0-${crypto.randomBytes(3).toString('hex')}`,
+              userName: payout.partnerName,
+              category: 'operasional',
+              activity: `Pencairan Komisi Partner Grup (${payout.requestNumber})`,
+              businessLineKey: 'holding',
+              businessLineName: 'Holding (Media Creative Digital)',
+              cashBankAccountId: cashAccount.id,
+              cashBankAccountName: cashDisplayName,
+              amount: payout.amount,
+              notes: baseNoteParts.join(' · '),
+              purchaseDate: txDate,
+              proofUrl: cleanProofUrl,
+            },
+          ];
+
+    const expenseTx: ExpenseTransaction = {
+      id: `exp-${crypto.randomUUID().slice(0, 8)}`,
+      code: this.generateNextExpenseCode(txDate),
+      transactionDate: txDate,
+      status: 'approved',
+      totalAmount: payout.amount,
+      items: expenseItems,
+      notes: `Pencairan Komisi Partner Grup ${payout.requestNumber} · ${payout.partnerName}${
+        payout.bankAccountInfo ? ` (${payout.bankAccountInfo})` : ''
+      }`,
+      recordedBy: input.actorUser.name,
+      approvedBy: input.actorUser.name,
+      approvedAt: nowIso,
+      sourceCommissionPayoutId: payout.id,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    this.state.expenseTransactions.unshift(expenseTx);
+    payout.expenseTransactionId = expenseTx.id;
+
+    await this.persist();
+    return { payout, commissions: updatedCommissions, expenseTransaction: expenseTx };
+  }
+
+  public async rejectCommissionPayoutRequest(
+    payoutId: string,
+    input: { reason?: string; actorUser: PublicUser },
+  ): Promise<{ payout: CommissionPayoutRequest; commissions: CommissionRecord[] }> {
+    await this.init();
+    if (input.actorUser.role !== 'super_admin') {
+      throw new Error('Hanya Super Admin yang dapat menolak pengajuan pencairan komisi.');
+    }
+    const payout = (this.state.commissionPayouts || []).find((p) => p.id === payoutId);
+    if (!payout) throw new Error('Data pengajuan pencairan komisi tidak ditemukan.');
+    if (payout.status !== 'pending') {
+      throw new Error('Pengajuan pencairan ini sudah diproses sebelumnya.');
+    }
+
+    const nowIso = new Date().toISOString();
+    payout.status = 'rejected';
+    payout.rejectionReason =
+      input.reason?.trim() || 'Ditolak oleh Super Admin; komisi dikembalikan ke tabungan.';
+    payout.approvedBy = input.actorUser.name;
+    payout.approvedAt = nowIso;
+    payout.updatedAt = nowIso;
+
+    const revertedCommissions: CommissionRecord[] = [];
+    const targetIds = new Set(payout.commissionIds);
+    for (const cm of this.state.commissions) {
+      if (targetIds.has(cm.id) && cm.status !== 'paid') {
+        cm.savingMode = 'saved';
+        cm.payoutRequestId = undefined;
+        revertedCommissions.push(cm);
+      }
+    }
+
+    await this.persist();
+    return { payout, commissions: revertedCommissions };
   }
 
   public async addMediaAsset(asset: Omit<MediaAsset, 'id' | 'createdAt'>): Promise<MediaAsset> {
@@ -4566,7 +5378,7 @@ class StoreRepository {
       }
     }
     for (const tx of expenseTransactions) {
-      if (tx.status !== 'approved') continue;
+      if (tx.status !== 'approved' || tx.sourceCommissionPayoutId) continue;
       for (const item of tx.items) {
         costEntries.push({
           date: tx.transactionDate,
@@ -4710,11 +5522,14 @@ class StoreRepository {
     if (user.role === 'super_admin' || user.role === 'admin') {
       return this.state.salesOrders;
     }
-    if (user.role === 'partner') {
+    if (this.isPartnerLikeRole(user.role)) {
       return this.state.salesOrders.filter(
         (so) =>
           so.partnerId === user.id ||
-          (user.partnerCode && so.partnerCode?.toUpperCase() === user.partnerCode.toUpperCase()),
+          so.resellerId === user.id ||
+          (user.partnerCode &&
+            (so.partnerCode?.toUpperCase() === user.partnerCode.toUpperCase() ||
+              so.resellerCode?.toUpperCase() === user.partnerCode.toUpperCase())),
       );
     }
     return [];
@@ -4739,7 +5554,7 @@ class StoreRepository {
       throw new Error('Minimal satu item produk harus ditambahkan ke Sales Order.');
     }
 
-    const isPartnerActor = input.actorUser.role === 'partner';
+    const isPartnerActor = this.isPartnerLikeRole(input.actorUser.role);
     const builtItems: SalesOrderItem[] = input.items.map((item) => {
       const product = this.state.products.find((p) => p.id === item.productId);
       if (!product) {
@@ -4764,15 +5579,24 @@ class StoreRepository {
     const primaryLine = builtItems[0];
     const subtotalAmount = builtItems.reduce((s, it) => s + it.subtotal, 0);
 
-    let partner: StoredUser | undefined;
+    let initialPartner: StoredUser | undefined = this.findActivePartnerLikeByEmail(
+      input.customerEmail,
+    );
     const cleanCode = input.partnerCode?.trim().toUpperCase();
-    if (isPartnerActor) {
-      partner = this.state.users.find((u) => u.id === input.actorUser.id);
-    } else if (cleanCode) {
-      partner = this.state.users.find(
-        (u) => u.role === 'partner' && u.isActive && u.partnerCode?.toUpperCase() === cleanCode,
+    if (!initialPartner && isPartnerActor) {
+      initialPartner = this.state.users.find((u) => u.id === input.actorUser.id);
+    } else if (!initialPartner && cleanCode) {
+      initialPartner = this.state.users.find(
+        (u) =>
+          this.isPartnerLikeRole(u.role) &&
+          u.isActive &&
+          u.partnerCode?.toUpperCase() === cleanCode,
       );
     }
+    const { assignedPartner: partner, reseller } = this.resolvePartnerGroupAndReseller(
+      initialPartner,
+      isPartnerActor ? input.actorUser : undefined,
+    );
 
     let appliedVoucher: VoucherRecord | undefined;
     let voucherDiscountAmount = 0;
@@ -4796,7 +5620,7 @@ class StoreRepository {
     }
 
     const baseDiscount = isPartnerActor
-      ? calculateUserDiscountForLines(partner ?? input.actorUser, builtItems)
+      ? calculateUserDiscountForLines(partner ?? initialPartner ?? input.actorUser, builtItems)
       : Math.max(0, Math.round(input.discountAmount || 0));
     const discountAmount = appliedVoucher
       ? Math.min(subtotalAmount, baseDiscount > 0 && isPartnerActor ? baseDiscount + voucherDiscountAmount : voucherDiscountAmount || baseDiscount)
@@ -4836,6 +5660,9 @@ class StoreRepository {
       partnerCode: partner?.partnerCode,
       partnerId: partner?.id,
       partnerName: partner?.name,
+      resellerId: reseller?.id,
+      resellerCode: reseller?.partnerCode,
+      resellerName: reseller?.name,
       items: builtItems,
       subtotalAmount,
       discountAmount,
@@ -4898,9 +5725,9 @@ class StoreRepository {
       };
     }
 
-    // Match active Partner user first; fall back to active Admin / Super Admin (e.g. direct posting or testing)
+    // Match active Partner / Partner Grup user first; fall back to active Admin / Super Admin
     const activePartners = this.state.users.filter(
-      (u) => u.role === 'partner' && u.isActive,
+      (u) => this.isPartnerLikeRole(u.role) && u.isActive,
     );
     const activeAdmins = this.state.users.filter(
       (u) => (u.role === 'super_admin' || u.role === 'admin') && u.isActive,
@@ -4941,7 +5768,11 @@ class StoreRepository {
       );
     }
 
-    const isPartnerRole = matchedUser.role === 'partner';
+    const isPartnerRole = this.isPartnerLikeRole(matchedUser.role);
+    const { assignedPartner: groupPartner, reseller: wpReseller } = isPartnerRole
+      ? this.resolvePartnerGroupAndReseller(matchedUser)
+      : { assignedPartner: undefined, reseller: undefined };
+    const billingUser = groupPartner ?? matchedUser;
 
     // Match product by WordPress post category (e.g. "Non Foto", "Video", "Premium") first,
     // falling back to the default "Queinvite Partner Service" product when no specific match exists.
@@ -5035,7 +5866,7 @@ class StoreRepository {
     }
 
     const subtotalAmount = Math.max(0, Math.round(product.price));
-    const discountAmount = calculateUserDiscountForLines(matchedUser, [
+    const discountAmount = calculateUserDiscountForLines(billingUser, [
       { businessLineKey: product.businessLineKey, subtotal: subtotalAmount },
     ]);
     const totalAmount = Math.max(0, subtotalAmount - discountAmount);
@@ -5076,13 +5907,16 @@ class StoreRepository {
       soDate: effectiveSoDate,
       businessLineKey: product.businessLineKey,
       businessLineName: product.businessLineName,
-      customerCode: matchedUser.userCode,
-      customerName: matchedUser.name,
-      customerEmail: matchedUser.email.trim().toLowerCase(),
-      customerPhone: matchedUser.phone.trim(),
-      partnerCode: isPartnerRole ? matchedUser.partnerCode : undefined,
-      partnerId: isPartnerRole ? matchedUser.id : undefined,
-      partnerName: isPartnerRole ? matchedUser.name : undefined,
+      customerCode: billingUser.userCode,
+      customerName: billingUser.name,
+      customerEmail: billingUser.email.trim().toLowerCase(),
+      customerPhone: billingUser.phone.trim(),
+      partnerCode: isPartnerRole ? billingUser.partnerCode : undefined,
+      partnerId: isPartnerRole ? billingUser.id : undefined,
+      partnerName: isPartnerRole ? billingUser.name : undefined,
+      resellerId: wpReseller?.id,
+      resellerCode: wpReseller?.partnerCode,
+      resellerName: wpReseller?.name,
       source: 'wordpress',
       clientName: postTitle,
       wpPostId,
@@ -5093,6 +5927,8 @@ class StoreRepository {
       discountAmount,
       totalAmount,
       notes: `Order otomatis dari WordPress · Mempelai: ${postTitle}${
+        wpReseller ? ` · Reseller: ${wpReseller.name}` : ''
+      }${
         input.displayCategories && input.displayCategories.length > 0
           ? ` · Kategori: ${input.displayCategories.join(', ')}`
           : ''
@@ -5107,8 +5943,8 @@ class StoreRepository {
       id: 'system-wp-webhook',
       userCode: 'SYS-WP',
       name: 'WordPress Auto-Invoice',
-      email: matchedUser.email.trim().toLowerCase(),
-      phone: matchedUser.phone.trim(),
+      email: billingUser.email.trim().toLowerCase(),
+      phone: billingUser.phone.trim(),
       role: 'super_admin',
       isActive: true,
       createdAt: nowIso,
@@ -5154,8 +5990,9 @@ class StoreRepository {
     if (!so) throw new Error('Sales Order tidak ditemukan.');
 
     if (
-      actorUser.role === 'partner' &&
+      this.isPartnerLikeRole(actorUser.role) &&
       so.partnerId !== actorUser.id &&
+      so.resellerId !== actorUser.id &&
       so.partnerCode !== actorUser.partnerCode
     ) {
       throw new Error('Anda tidak memiliki akses untuk mengubah Sales Order ini.');
@@ -5186,21 +6023,43 @@ class StoreRepository {
     if (input.notes !== undefined) so.notes = input.notes.trim();
     if (input.status !== undefined) so.status = input.status;
 
-    const isPartnerActor = actorUser.role === 'partner';
-    if (!isPartnerActor && input.partnerCode !== undefined) {
+    const isPartnerActor = this.isPartnerLikeRole(actorUser.role);
+    const partnerByEmail = !isPartnerActor
+      ? this.findActivePartnerLikeByEmail(so.customerEmail)
+      : undefined;
+    if (partnerByEmail) {
+      const { assignedPartner, reseller } = this.resolvePartnerGroupAndReseller(partnerByEmail);
+      const target = assignedPartner ?? partnerByEmail;
+      so.partnerCode = target.partnerCode;
+      so.partnerId = target.id;
+      so.partnerName = target.name;
+      so.resellerId = reseller?.id;
+      so.resellerCode = reseller?.partnerCode;
+      so.resellerName = reseller?.name;
+    } else if (!isPartnerActor && input.partnerCode !== undefined) {
       const cleanCode = input.partnerCode.trim().toUpperCase();
       if (!cleanCode) {
         so.partnerCode = undefined;
         so.partnerId = undefined;
         so.partnerName = undefined;
+        so.resellerId = undefined;
+        so.resellerCode = undefined;
+        so.resellerName = undefined;
       } else {
-        const partner = this.state.users.find(
-          (u) => u.role === 'partner' && u.isActive && u.partnerCode?.toUpperCase() === cleanCode,
+        const initialPartner = this.state.users.find(
+          (u) =>
+            this.isPartnerLikeRole(u.role) &&
+            u.isActive &&
+            u.partnerCode?.toUpperCase() === cleanCode,
         );
-        if (partner) {
-          so.partnerCode = partner.partnerCode;
-          so.partnerId = partner.id;
-          so.partnerName = partner.name;
+        if (initialPartner) {
+          const { assignedPartner, reseller } = this.resolvePartnerGroupAndReseller(initialPartner);
+          so.partnerCode = (assignedPartner ?? initialPartner).partnerCode;
+          so.partnerId = (assignedPartner ?? initialPartner).id;
+          so.partnerName = (assignedPartner ?? initialPartner).name;
+          so.resellerId = reseller?.id;
+          so.resellerCode = reseller?.partnerCode;
+          so.resellerName = reseller?.name;
         }
       }
     }
@@ -5250,8 +6109,9 @@ class StoreRepository {
     if (!so) throw new Error('Sales Order tidak ditemukan.');
 
     if (
-      actorUser.role === 'partner' &&
+      this.isPartnerLikeRole(actorUser.role) &&
       so.partnerId !== actorUser.id &&
+      so.resellerId !== actorUser.id &&
       so.partnerCode !== actorUser.partnerCode
     ) {
       throw new Error('Anda tidak memiliki akses untuk menghapus Sales Order ini.');
@@ -5273,11 +6133,14 @@ class StoreRepository {
     if (user.role === 'super_admin' || user.role === 'admin') {
       return this.state.salesInvoices;
     }
-    if (user.role === 'partner') {
+    if (this.isPartnerLikeRole(user.role)) {
       return this.state.salesInvoices.filter(
         (inv) =>
           inv.partnerId === user.id ||
-          (user.partnerCode && inv.partnerCode?.toUpperCase() === user.partnerCode.toUpperCase()),
+          inv.resellerId === user.id ||
+          (user.partnerCode &&
+            (inv.partnerCode?.toUpperCase() === user.partnerCode.toUpperCase() ||
+              inv.resellerCode?.toUpperCase() === user.partnerCode.toUpperCase())),
       );
     }
     const userEmail = user.email.trim().toLowerCase();
@@ -5312,8 +6175,9 @@ class StoreRepository {
     }
 
     if (
-      input.actorUser.role === 'partner' &&
+      this.isPartnerLikeRole(input.actorUser.role) &&
       so.partnerId !== input.actorUser.id &&
+      so.resellerId !== input.actorUser.id &&
       so.partnerCode !== input.actorUser.partnerCode
     ) {
       throw new Error('Anda tidak memiliki akses untuk menerbitkan invoice dari SO ini.');
@@ -5362,14 +6226,16 @@ class StoreRepository {
       ? this.state.users.find((u) => u.id === so.partnerId)
       : undefined;
     const firstProd = this.state.products.find((p) => p.id === firstItem.productId);
+    const hasSubReseller = Boolean(so.resellerId || so.resellerCode);
+    const cashbackPct = hasSubReseller ? Math.max(0, partner?.resellerCashbackPct ?? 0) : 0;
     const commPct =
       so.source === 'wordpress'
-        ? 0
+        ? cashbackPct
         : partner
-          ? partner.commissionRatePct ?? firstProd?.partnerCommissionPct ?? 15
+          ? (partner.commissionRatePct ?? firstProd?.partnerCommissionPct ?? 15) + cashbackPct
           : 0;
     const commissionAmount =
-      so.source === 'wordpress' || !partner ? 0 : Math.round((so.totalAmount * commPct) / 100);
+      !partner || commPct <= 0 ? 0 : Math.round((so.totalAmount * commPct) / 100);
 
     const matchingClient = this.state.users.find(
       (u) => u.email.toLowerCase() === so.customerEmail.toLowerCase(),
@@ -5411,6 +6277,9 @@ class StoreRepository {
       partnerCode: so.partnerCode,
       partnerId: so.partnerId,
       partnerName: so.partnerName,
+      resellerId: so.resellerId,
+      resellerCode: so.resellerCode,
+      resellerName: so.resellerName,
       quantity: so.items.reduce((s, it) => s + it.qty, 0),
       unitPrice: so.items.length === 1 ? firstItem.unitPrice : so.totalAmount,
       discountAmount: so.discountAmount,
@@ -5441,6 +6310,9 @@ class StoreRepository {
       partnerCode: so.partnerCode,
       partnerId: so.partnerId,
       partnerName: so.partnerName,
+      resellerId: so.resellerId,
+      resellerCode: so.resellerCode,
+      resellerName: so.resellerName,
       source: so.source,
       clientName: so.clientName,
       wpPostId: so.wpPostId,
@@ -5603,8 +6475,9 @@ class StoreRepository {
     if (!inv) throw new Error('Faktur & Invoice tidak ditemukan.');
 
     if (
-      actorUser.role === 'partner' &&
+      this.isPartnerLikeRole(actorUser.role) &&
       inv.partnerId !== actorUser.id &&
+      inv.resellerId !== actorUser.id &&
       inv.partnerCode !== actorUser.partnerCode
     ) {
       throw new Error('Anda tidak memiliki akses untuk menghapus faktur ini.');

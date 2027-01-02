@@ -89,7 +89,7 @@ export function PartnerSalesReportSection({
   orders,
   commissions,
 }: PartnerSalesReportSectionProps) {
-  const isPartnerSelf = currentUser.role === 'partner';
+  const isPartnerSelf = currentUser.role === 'partner' || currentUser.role === 'partner_group';
   const [selectedPartnerCode, setSelectedPartnerCode] = useState<string>('all');
   const [attributionFilter, setAttributionFilter] = useState<'all' | AttributionType>('all');
   const [lineFilter, setLineFilter] = useState<'all' | BusinessLineKey>('all');
@@ -102,7 +102,7 @@ export function PartnerSalesReportSection({
     const map = new Map<string, PartnerDirectoryEntry>();
 
     for (const u of customers) {
-      if (u.role !== 'partner') continue;
+      if (u.role !== 'partner' && u.role !== 'partner_group') continue;
       const code = (u.partnerCode || `PARTNER-${u.id.slice(-4)}`).trim().toUpperCase();
       map.set(code, {
         partnerCode: code,

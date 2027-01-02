@@ -17,6 +17,7 @@ import { MantisShell, type PortalSection } from './components/MantisShell.tsx';
 import { OrdersAndCommissions } from './components/OrdersAndCommissions.tsx';
 import { OverviewAndFinance } from './components/OverviewAndFinance.tsx';
 import { PartnerClientDashboard } from './components/PartnerClientDashboard.tsx';
+import { PartnerGroupCommissionsSection } from './components/PartnerGroupCommissionsSection.tsx';
 import { PartnerSalesReportSection } from './components/PartnerSalesReportSection.tsx';
 import { PaymentSection, type PaymentRouteState } from './components/PaymentSection.tsx';
 import { PublicPayPage, type InitialOrderContext } from './components/PublicPayPage.tsx';
@@ -32,6 +33,7 @@ import {
 import { SalesReportSection } from './components/SalesReportSection.tsx';
 import { SoldProductsReportSection } from './components/SoldProductsReportSection.tsx';
 import { StorefrontView } from './components/StorefrontView.tsx';
+import { type UserRouteState } from './components/UsersManagementSection.tsx';
 import { VoucherSection } from './components/VoucherSection.tsx';
 import { apiFetch } from './lib/api.ts';
 import {
@@ -43,6 +45,7 @@ import {
 import type {
   BusinessLine,
   CashBankAccount,
+  CommissionPayoutRequest,
   CommissionRecord,
   CostEntry,
   ExpenseActivityRecord,
@@ -102,6 +105,7 @@ interface NavHistoryState {
   productRoute?: ProductRouteState;
   expenseRoute?: ExpenseRouteState;
   salesByLineRoute?: SalesByLineRouteState;
+  userRoute?: UserRouteState;
   publicInvoiceNumber?: string;
 }
 
@@ -170,6 +174,9 @@ function buildNavPath(state: NavHistoryState): string {
     }
     return '/portal/payments';
   }
+  if (state.activeSection === 'partner_group_commissions') {
+    return '/portal/partner-commissions';
+  }
   if (state.activeSection === 'cash_bank') {
     return '/portal/cash-bank';
   }
@@ -229,6 +236,16 @@ function buildNavPath(state: NavHistoryState): string {
   if (state.activeSection === 'homepage_media') {
     return '/portal/homepage-media';
   }
+  if (state.activeSection === 'users') {
+    const uRoute = state.userRoute ?? { view: 'list' };
+    if (uRoute.view === 'create') {
+      return '/portal/users/create';
+    }
+    if (uRoute.view === 'edit' && uRoute.userId) {
+      return `/portal/users/edit/${encodeURIComponent(uRoute.userId)}`;
+    }
+    return '/portal/users';
+  }
   return `/portal/${state.activeSection}`;
 }
 
@@ -243,6 +260,8 @@ function isSameNavState(a: NavHistoryState, b: NavHistoryState): boolean {
   const bExp = b.expenseRoute ?? { view: 'list' };
   const aSbl = a.salesByLineRoute ?? { view: 'report' };
   const bSbl = b.salesByLineRoute ?? { view: 'report' };
+  const aUser = a.userRoute ?? { view: 'list' };
+  const bUser = b.userRoute ?? { view: 'list' };
   return (
     a.viewMode === b.viewMode &&
     (a.authTab ?? 'login') === (b.authTab ?? 'login') &&
@@ -261,6 +280,9 @@ function isSameNavState(a: NavHistoryState, b: NavHistoryState): boolean {
     (aExp.view === 'edit' ? aExp.expenseId : '') ===
       (bExp.view === 'edit' ? bExp.expenseId : '') &&
     aSbl.view === bSbl.view &&
+    aUser.view === bUser.view &&
+    (aUser.view === 'edit' ? aUser.userId : '') ===
+      (bUser.view === 'edit' ? bUser.userId : '') &&
     (a.publicInvoiceNumber ?? '') === (b.publicInvoiceNumber ?? '')
   );
 }
@@ -273,6 +295,7 @@ const VALID_PORTAL_SECTIONS = new Set<PortalSection>([
   'invoice_cancellations',
   'billing_list',
   'receive_payment',
+  'partner_group_commissions',
   'vouchers',
   'orders',
   'products',
@@ -479,6 +502,15 @@ function parseNavFromPath(pathname: string): NavHistoryState {
       paymentRoute: { view: 'list' },
     };
   }
+  if (head === 'partner-commissions') {
+    return {
+      viewMode: 'portal',
+      activeSection: 'partner_group_commissions',
+      salesOrderRoute: { view: 'list' },
+      salesInvoiceRoute: { view: 'list' },
+      paymentRoute: { view: 'list' },
+    };
+  }
   if (head === 'cash-bank') {
     return {
       viewMode: 'portal',
@@ -648,6 +680,36 @@ function parseNavFromPath(pathname: string): NavHistoryState {
       paymentRoute: { view: 'list' },
     };
   }
+  if (head === 'users') {
+    if (parts[1] === 'create') {
+      return {
+        viewMode: 'portal',
+        activeSection: 'users',
+        salesOrderRoute: { view: 'list' },
+        salesInvoiceRoute: { view: 'list' },
+        paymentRoute: { view: 'list' },
+        userRoute: { view: 'create' },
+      };
+    }
+    if (parts[1] === 'edit' && parts[2]) {
+      return {
+        viewMode: 'portal',
+        activeSection: 'users',
+        salesOrderRoute: { view: 'list' },
+        salesInvoiceRoute: { view: 'list' },
+        paymentRoute: { view: 'list' },
+        userRoute: { view: 'edit', userId: decodeURIComponent(parts[2]) },
+      };
+    }
+    return {
+      viewMode: 'portal',
+      activeSection: 'users',
+      salesOrderRoute: { view: 'list' },
+      salesInvoiceRoute: { view: 'list' },
+      paymentRoute: { view: 'list' },
+      userRoute: { view: 'list' },
+    };
+  }
   const section = VALID_PORTAL_SECTIONS.has(head as PortalSection)
     ? (head as PortalSection)
     : 'overview';
@@ -686,6 +748,7 @@ export default function App() {
   const [salesByLineRoute, setSalesByLineRoute] = useState<SalesByLineRouteState>({
     view: 'report',
   });
+  const [userRoute, setUserRoute] = useState<UserRouteState>({ view: 'list' });
   const [publicInvoiceNumber, setPublicInvoiceNumber] = useState<string | undefined>(undefined);
 
   // Public catalog state
@@ -711,6 +774,7 @@ export default function App() {
   const [expenseActivities, setExpenseActivities] = useState<ExpenseActivityRecord[]>([]);
   const [expenseTransactions, setExpenseTransactions] = useState<ExpenseTransaction[]>([]);
   const [commissions, setCommissions] = useState<CommissionRecord[]>([]);
+  const [commissionPayouts, setCommissionPayouts] = useState<CommissionPayoutRequest[]>([]);
   const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
   const [notifications, setNotifications] = useState<NotificationLog[]>([]);
   const [users, setUsers] = useState<PublicUser[]>([]);
@@ -735,6 +799,7 @@ export default function App() {
     productRoute,
     expenseRoute,
     salesByLineRoute,
+    userRoute,
     publicInvoiceNumber,
   });
   navStateRef.current = {
@@ -747,6 +812,7 @@ export default function App() {
     productRoute,
     expenseRoute,
     salesByLineRoute,
+    userRoute,
     publicInvoiceNumber,
   };
 
@@ -757,6 +823,7 @@ export default function App() {
     const resolvedProductRoute = next.productRoute ?? { view: 'list' };
     const resolvedExpenseRoute = next.expenseRoute ?? { view: 'list' };
     const resolvedSalesByLineRoute = next.salesByLineRoute ?? { view: 'report' };
+    const resolvedUserRoute = next.userRoute ?? { view: 'list' };
     const resolvedAuthTab = next.authTab ?? 'login';
     const normalizedNext: NavHistoryState = {
       ...next,
@@ -766,6 +833,7 @@ export default function App() {
       productRoute: resolvedProductRoute,
       expenseRoute: resolvedExpenseRoute,
       salesByLineRoute: resolvedSalesByLineRoute,
+      userRoute: resolvedUserRoute,
       publicInvoiceNumber:
         next.viewMode === 'storefront' || next.viewMode === 'pay'
           ? next.publicInvoiceNumber?.trim() || undefined
@@ -782,6 +850,7 @@ export default function App() {
     setProductRoute(resolvedProductRoute);
     setExpenseRoute(resolvedExpenseRoute);
     setSalesByLineRoute(resolvedSalesByLineRoute);
+    setUserRoute(resolvedUserRoute);
     setPublicInvoiceNumber(normalizedNext.publicInvoiceNumber);
     navStateRef.current = normalizedNext;
 
@@ -827,6 +896,7 @@ export default function App() {
             productRoute: initialCandidate.productRoute ?? { view: 'list' },
             expenseRoute: initialCandidate.expenseRoute ?? { view: 'list' },
             salesByLineRoute: initialCandidate.salesByLineRoute ?? { view: 'report' },
+            userRoute: initialCandidate.userRoute ?? { view: 'list' },
           }
         : {
             viewMode: 'storefront',
@@ -837,6 +907,7 @@ export default function App() {
             productRoute: { view: 'list' },
             expenseRoute: { view: 'list' },
             salesByLineRoute: { view: 'report' },
+            userRoute: { view: 'list' },
             publicInvoiceNumber: initialCandidate.publicInvoiceNumber,
           };
 
@@ -867,6 +938,7 @@ export default function App() {
       setProductRoute(initial.productRoute ?? { view: 'list' });
       setExpenseRoute(initial.expenseRoute ?? { view: 'list' });
       setSalesByLineRoute(initial.salesByLineRoute ?? { view: 'report' });
+      setUserRoute(initial.userRoute ?? { view: 'list' });
       setPublicInvoiceNumber(initial.publicInvoiceNumber);
       navStateRef.current = initial;
       window.history.replaceState(initial, '', buildNavPath(initial));
@@ -896,6 +968,7 @@ export default function App() {
         setSalesInvoiceRoute({ view: 'list' });
         setPaymentRoute({ view: 'list' });
         setSalesByLineRoute({ view: 'report' });
+        setUserRoute({ view: 'list' });
         setPublicInvoiceNumber(undefined);
         navStateRef.current = loginState;
         window.history.replaceState(loginState, '', buildNavPath(loginState));
@@ -913,6 +986,7 @@ export default function App() {
       setProductRoute(candidate.productRoute ?? { view: 'list' });
       setExpenseRoute(candidate.expenseRoute ?? { view: 'list' });
       setSalesByLineRoute(candidate.salesByLineRoute ?? { view: 'report' });
+      setUserRoute(candidate.userRoute ?? { view: 'list' });
       setPublicInvoiceNumber(
         candidate.viewMode === 'storefront' || candidate.viewMode === 'pay'
           ? candidate.publicInvoiceNumber
@@ -981,10 +1055,13 @@ export default function App() {
         );
       }
 
-      if (user.role === 'partner' || isStaff) {
+      if (user.role === 'partner' || user.role === 'partner_group' || isStaff) {
         requests.push(
           apiFetch<{ commissions: CommissionRecord[] }>('/api/commissions', { token }).then((r) =>
             setCommissions(r.commissions),
+          ),
+          apiFetch<{ payouts: CommissionPayoutRequest[] }>('/api/commission-payouts', { token }).then(
+            (r) => setCommissionPayouts(r.payouts || []),
           ),
           apiFetch<{ salesOrders: SalesOrder[] }>('/api/sales-orders', { token }).then((r) =>
             setSalesOrders(r.salesOrders),
@@ -1237,6 +1314,7 @@ export default function App() {
     setExpenseActivities([]);
     setExpenseTransactions([]);
     setCommissions([]);
+    setCommissionPayouts([]);
     setUsers([]);
     setSalesCustomers([]);
     setVouchers([]);
@@ -1250,6 +1328,7 @@ export default function App() {
         productRoute: { view: 'list' },
         expenseRoute: { view: 'list' },
         salesByLineRoute: { view: 'report' },
+        userRoute: { view: 'list' },
       },
       true,
     );
@@ -1269,6 +1348,7 @@ export default function App() {
       prodRouteOverride?: ProductRouteState,
       expRouteOverride?: ExpenseRouteState,
       sblRouteOverride?: SalesByLineRouteState,
+      userRouteOverride?: UserRouteState,
     ) => {
       const nextSoRoute: SalesOrderRouteState =
         soRouteOverride ?? { view: sec === 'sales_order_create' ? 'create' : 'list' };
@@ -1277,6 +1357,7 @@ export default function App() {
       const nextProdRoute: ProductRouteState = prodRouteOverride ?? { view: 'list' };
       const nextExpRoute: ExpenseRouteState = expRouteOverride ?? { view: 'list' };
       const nextSblRoute: SalesByLineRouteState = sblRouteOverride ?? { view: 'report' };
+      const nextUserRoute: UserRouteState = userRouteOverride ?? { view: 'list' };
       navigateApp({
         viewMode: 'portal',
         activeSection: sec,
@@ -1286,6 +1367,7 @@ export default function App() {
         productRoute: nextProdRoute,
         expenseRoute: nextExpRoute,
         salesByLineRoute: nextSblRoute,
+        userRoute: nextUserRoute,
       });
       void refreshPortalData();
     },
@@ -1347,6 +1429,15 @@ export default function App() {
     if (activeSection === 'sales_by_line_report' && salesByLineRoute.view === 'targets') {
       return 'Setting Target';
     }
+    if (activeSection === 'users') {
+      if (userRoute.view === 'create') {
+        return 'Tambah Pengguna Baru';
+      }
+      if (userRoute.view === 'edit') {
+        const found = users.find((u) => u.id === userRoute.userId);
+        return found ? `Ubah ${found.userCode}` : 'Ubah Pengguna';
+      }
+    }
     return undefined;
   }, [
     activeSection,
@@ -1363,6 +1454,8 @@ export default function App() {
     expenseTransactions,
     costs,
     salesByLineRoute,
+    userRoute,
+    users,
   ]);
 
   if (authChecking && viewMode === 'portal') {
@@ -1686,13 +1779,23 @@ export default function App() {
         )}
 
       {activeSection === 'overview' &&
-        (currentUser.role === 'partner' || currentUser.role === 'client') && (
+        (currentUser.role === 'partner' ||
+          currentUser.role === 'partner_group' ||
+          currentUser.role === 'client') && (
           <PartnerClientDashboard
             user={currentUser}
             orders={orders}
-            salesOrders={currentUser.role === 'partner' ? salesOrders : []}
+            salesOrders={
+              currentUser.role === 'partner' || currentUser.role === 'partner_group'
+                ? salesOrders
+                : []
+            }
             salesInvoices={salesInvoices}
-            commissions={currentUser.role === 'partner' ? commissions : []}
+            commissions={
+              currentUser.role === 'partner' || currentUser.role === 'partner_group'
+                ? commissions
+                : []
+            }
             onNavigate={(sec) => navigateToSection(sec)}
             onBackToStorefront={() =>
               navigateApp({
@@ -1708,6 +1811,7 @@ export default function App() {
       {(activeSection === 'sales_order_create' || activeSection === 'sales_orders') &&
         (currentUser.role === 'super_admin' ||
           currentUser.role === 'admin' ||
+          currentUser.role === 'partner_group' ||
           currentUser.role === 'partner') && (
           <SalesOrderCrud
             route={
@@ -1848,6 +1952,22 @@ export default function App() {
           />
         )}
 
+      {activeSection === 'partner_group_commissions' &&
+        (currentUser.role === 'super_admin' ||
+          currentUser.role === 'admin' ||
+          currentUser.role === 'partner_group' ||
+          currentUser.role === 'partner') && (
+          <PartnerGroupCommissionsSection
+            authToken={authToken}
+            currentUser={currentUser}
+            commissions={commissions}
+            commissionPayouts={commissionPayouts}
+            cashBankAccounts={cashBankAccounts}
+            users={users.length > 0 ? users : salesCustomers}
+            onRefresh={() => refreshPortalData()}
+          />
+        )}
+
       {activeSection === 'expenses' &&
         (currentUser.role === 'super_admin' || currentUser.role === 'admin') && (
           <ExpensesSection
@@ -1916,6 +2036,7 @@ export default function App() {
       {activeSection === 'sales_report' &&
         (currentUser.role === 'super_admin' ||
           currentUser.role === 'admin' ||
+          currentUser.role === 'partner_group' ||
           currentUser.role === 'partner') && (
           <SalesReportSection
             currentUser={currentUser}
@@ -1929,6 +2050,7 @@ export default function App() {
       {activeSection === 'sales_by_line_report' &&
         (currentUser.role === 'super_admin' ||
           currentUser.role === 'admin' ||
+          currentUser.role === 'partner_group' ||
           currentUser.role === 'partner') && (
           <SalesByLineReportSection
             route={salesByLineRoute}
@@ -1955,6 +2077,7 @@ export default function App() {
       {activeSection === 'sold_products_report' &&
         (currentUser.role === 'super_admin' ||
           currentUser.role === 'admin' ||
+          currentUser.role === 'partner_group' ||
           currentUser.role === 'partner') && (
           <SoldProductsReportSection
             currentUser={currentUser}
@@ -1969,6 +2092,7 @@ export default function App() {
       {activeSection === 'partner_sales_report' &&
         (currentUser.role === 'super_admin' ||
           currentUser.role === 'admin' ||
+          currentUser.role === 'partner_group' ||
           currentUser.role === 'partner') && (
           <PartnerSalesReportSection
             currentUser={currentUser}
@@ -2063,6 +2187,19 @@ export default function App() {
           productRoute={productRoute}
           onProductRouteChange={(next) =>
             navigateToSection('products', undefined, undefined, undefined, next)
+          }
+          userRoute={userRoute}
+          onUserRouteChange={(next) =>
+            navigateToSection(
+              'users',
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              next,
+            )
           }
           onRefresh={() => refreshPortalData()}
         />

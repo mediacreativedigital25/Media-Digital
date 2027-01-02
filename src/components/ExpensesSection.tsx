@@ -183,6 +183,7 @@ const ACTIVITY_PRESETS: Array<{
 const USER_ROLE_LABELS: Record<UserRole, string> = {
   super_admin: 'Super Admin',
   admin: 'Admin',
+  partner_group: 'Partner Grup',
   partner: 'Partner',
   client: 'Client',
 };

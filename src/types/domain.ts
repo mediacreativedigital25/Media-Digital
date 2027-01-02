@@ -1,4 +1,4 @@
-export type UserRole = 'super_admin' | 'admin' | 'partner' | 'client';
+export type UserRole = 'super_admin' | 'admin' | 'partner_group' | 'partner' | 'client';
 
 export type BusinessLineKey = string;
 
@@ -59,6 +59,10 @@ export interface CashBankAccount {
 }
 
 export type CommissionStatus = 'pending' | 'approved' | 'paid';
+
+export type CommissionSavingMode = 'saved' | 'withdraw_requested' | 'paid';
+
+export type CommissionPayoutStatus = 'pending' | 'approved' | 'rejected';
 
 export type CostCategory = string;
 
@@ -153,6 +157,10 @@ export interface PublicUser {
   marketDiscounts?: UserMarketDiscountMap;
   partnerCode?: string;
   commissionRatePct?: number;
+  isGroupLeader?: boolean;
+  parentPartnerCode?: string;
+  parentPartnerId?: string;
+  resellerCashbackPct?: number;
   isActive: boolean;
   createdAt: string;
 }
@@ -185,6 +193,9 @@ export interface OrderRecord {
   partnerCode?: string;
   partnerId?: string;
   partnerName?: string;
+  resellerId?: string;
+  resellerCode?: string;
+  resellerName?: string;
   quantity: number;
   unitPrice: number;
   discountAmount: number;
@@ -254,6 +265,7 @@ export interface ExpenseTransaction {
   recordedBy: string;
   approvedBy?: string;
   approvedAt?: string;
+  sourceCommissionPayoutId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -263,6 +275,9 @@ export interface CommissionRecord {
   partnerId: string;
   partnerName: string;
   partnerCode: string;
+  resellerId?: string;
+  resellerCode?: string;
+  resellerName?: string;
   orderId: string;
   invoiceNumber: string;
   businessLineName: string;
@@ -271,8 +286,33 @@ export interface CommissionRecord {
   commissionPct: number;
   commissionAmount: number;
   status: CommissionStatus;
+  savingMode?: CommissionSavingMode;
+  payoutRequestId?: string;
   createdAt: string;
   paidAt?: string;
+}
+
+export interface CommissionPayoutRequest {
+  id: string;
+  requestNumber: string;
+  partnerId: string;
+  partnerName: string;
+  partnerCode: string;
+  commissionIds: string[];
+  amount: number;
+  payoutType: 'withdraw' | 'save';
+  bankAccountInfo?: string;
+  notes?: string;
+  status: CommissionPayoutStatus;
+  cashBankAccountId?: string;
+  cashBankAccountName?: string;
+  transferProofUrl?: string;
+  expenseTransactionId?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface MediaAsset {
@@ -377,6 +417,9 @@ export interface SalesOrder {
   partnerCode?: string;
   partnerId?: string;
   partnerName?: string;
+  resellerId?: string;
+  resellerCode?: string;
+  resellerName?: string;
   source?: 'manual' | 'wordpress' | 'checkout';
   clientName?: string;
   wpPostId?: string;
@@ -421,6 +464,9 @@ export interface SalesInvoice {
   partnerCode?: string;
   partnerId?: string;
   partnerName?: string;
+  resellerId?: string;
+  resellerCode?: string;
+  resellerName?: string;
   source?: 'manual' | 'wordpress' | 'checkout';
   clientName?: string;
   wpPostId?: string;

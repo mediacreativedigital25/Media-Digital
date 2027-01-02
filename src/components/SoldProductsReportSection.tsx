@@ -254,7 +254,7 @@ export function SoldProductsReportSection({
             Ringkasan Produk Terjual
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            {currentUser.role === 'partner'
+            {currentUser.role === 'partner' || currentUser.role === 'partner_group'
               ? 'Daftar performa produk dan layanan terjual melalui referral partner Anda.'
               : 'Rekapitulasi kuantitas unit terjual, harga rata-rata, dan kontribusi omzet setiap produk.'}
           </p>

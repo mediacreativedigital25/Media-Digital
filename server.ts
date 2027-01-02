@@ -995,7 +995,7 @@ async function startServer(): Promise<void> {
   app.get(
     '/api/sales-orders',
     requireAuth,
-    requireRole(['super_admin', 'admin', 'partner']),
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner']),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
         const salesOrders = await store.listSalesOrdersForUser(req.authUser!);
@@ -1009,7 +1009,7 @@ async function startServer(): Promise<void> {
   app.get(
     '/api/sales-orders/customers',
     requireAuth,
-    requireRole(['super_admin', 'admin', 'partner']),
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner']),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
         const actor = req.authUser!;
@@ -1018,7 +1018,7 @@ async function startServer(): Promise<void> {
           res.json({ customers: allUsers });
           return;
         }
-        // Partners only see themselves and client accounts linked to their own orders/SOs
+        // Partners / Partner Groups see themselves, their sub-resellers (if group), and linked client accounts
         const ownOrders = await store.listOrdersForUser(actor);
         const ownSalesOrders = await store.listSalesOrdersForUser(actor);
         const linkedEmails = new Set<string>();
@@ -1028,14 +1028,22 @@ async function startServer(): Promise<void> {
         for (const so of ownSalesOrders) {
           if (so.customerEmail) linkedEmails.add(so.customerEmail.trim().toLowerCase());
         }
+        const actorPartnerCode = (actor.partnerCode || '').trim().toUpperCase();
+        const isSubResellerOfActor = (u: (typeof allUsers)[number]) =>
+          actor.role === 'partner_group' &&
+          u.role === 'partner' &&
+          (u.parentPartnerId === actor.id ||
+            (actorPartnerCode !== '' &&
+              (u.parentPartnerCode || '').trim().toUpperCase() === actorPartnerCode));
         const scoped = allUsers
           .filter(
             (u) =>
               u.id === actor.id ||
+              isSubResellerOfActor(u) ||
               (u.role === 'client' && linkedEmails.has(u.email.trim().toLowerCase())),
           )
           .map((u) => {
-            if (u.id === actor.id) return u;
+            if (u.id === actor.id || isSubResellerOfActor(u)) return u;
             const {
               discountSetting: _d,
               marketDiscounts: _md,
@@ -1054,7 +1062,7 @@ async function startServer(): Promise<void> {
   app.post(
     '/api/sales-orders',
     requireAuth,
-    requireRole(['super_admin', 'admin', 'partner']),
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner']),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
         const body = req.body as {
@@ -1108,7 +1116,7 @@ async function startServer(): Promise<void> {
   app.get(
     '/api/vouchers',
     requireAuth,
-    requireRole(['super_admin', 'admin', 'partner']),
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner']),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
         const all = await store.listVouchers();
@@ -1127,7 +1135,7 @@ async function startServer(): Promise<void> {
   app.post(
     '/api/sales-orders/validate-voucher',
     requireAuth,
-    requireRole(['super_admin', 'admin', 'partner']),
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner']),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
         const body = req.body as {
@@ -1142,7 +1150,8 @@ async function startServer(): Promise<void> {
           res.status(400).json({ error: 'Tambahkan minimal satu produk sebelum menerapkan voucher.' });
           return;
         }
-        const isPartnerActor = req.authUser?.role === 'partner';
+        const isPartnerActor =
+          req.authUser?.role === 'partner' || req.authUser?.role === 'partner_group';
         const result = await store.validateVoucherPublic({
           code: body.code,
           items: body.items.map((it) => ({
@@ -1253,7 +1262,7 @@ async function startServer(): Promise<void> {
   app.patch(
     '/api/sales-orders/:id',
     requireAuth,
-    requireRole(['super_admin', 'admin', 'partner']),
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner']),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
         const body = req.body as {
@@ -1289,7 +1298,7 @@ async function startServer(): Promise<void> {
   app.post(
     '/api/sales-orders/:id/convert-to-invoice',
     requireAuth,
-    requireRole(['super_admin', 'admin', 'partner']),
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner']),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
         const result = await store.convertSalesOrderToInvoice(
@@ -1335,7 +1344,7 @@ async function startServer(): Promise<void> {
   app.delete(
     '/api/sales-orders/:id',
     requireAuth,
-    requireRole(['super_admin', 'admin', 'partner']),
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner']),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
         await store.deleteSalesOrder(String(req.params.id), req.authUser!);
@@ -1351,7 +1360,7 @@ async function startServer(): Promise<void> {
   app.get(
     '/api/sales-invoices',
     requireAuth,
-    requireRole(['super_admin', 'admin', 'partner', 'client']),
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner', 'client']),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
         const salesInvoices = await store.listSalesInvoicesForUser(req.authUser!);
@@ -1375,7 +1384,7 @@ async function startServer(): Promise<void> {
   app.post(
     '/api/sales-invoices',
     requireAuth,
-    requireRole(['super_admin', 'admin', 'partner']),
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner']),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
         const body = req.body as {
@@ -1534,7 +1543,7 @@ async function startServer(): Promise<void> {
   app.delete(
     '/api/sales-invoices/:id',
     requireAuth,
-    requireRole(['super_admin', 'admin', 'partner']),
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner']),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
         await store.deleteSalesInvoice(String(req.params.id), req.authUser!);
@@ -1745,7 +1754,7 @@ async function startServer(): Promise<void> {
   app.get(
     '/api/cash-banks',
     requireAuth,
-    requireRole(['super_admin', 'admin', 'partner']),
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner']),
     async (_req: AuthenticatedRequest, res: Response) => {
       try {
         const accounts = await store.listCashBankAccounts();
@@ -2343,7 +2352,7 @@ async function startServer(): Promise<void> {
   app.get(
     '/api/sales-targets',
     requireAuth,
-    requireRole(['super_admin', 'admin', 'partner']),
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner']),
     async (_req: AuthenticatedRequest, res: Response) => {
       try {
         const targets = await store.listSalesTargets();
@@ -2390,7 +2399,7 @@ async function startServer(): Promise<void> {
   app.get(
     '/api/commissions',
     requireAuth,
-    requireRole(['super_admin', 'admin', 'partner']),
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner']),
     async (req: AuthenticatedRequest, res: Response) => {
       try {
         const commissions = await store.listCommissionsForUser(req.authUser!);
@@ -2411,6 +2420,164 @@ async function startServer(): Promise<void> {
         res.json({ commission });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Gagal memperbarui pencairan komisi.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.patch(
+    '/api/commissions/:id',
+    requireAuth,
+    requireRole(['super_admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = req.body ?? {};
+        const commission = await store.updateCommission(
+          String(req.params.id),
+          {
+            orderTotal: body.orderTotal !== undefined ? Number(body.orderTotal) : undefined,
+            commissionPct:
+              body.commissionPct !== undefined ? Number(body.commissionPct) : undefined,
+            commissionAmount:
+              body.commissionAmount !== undefined ? Number(body.commissionAmount) : undefined,
+            resellerName:
+              typeof body.resellerName === 'string' ? body.resellerName : undefined,
+            resellerCode:
+              typeof body.resellerCode === 'string' ? body.resellerCode : undefined,
+            status:
+              body.status === 'approved' || body.status === 'paid' ? body.status : undefined,
+          },
+          req.authUser!,
+        );
+        res.json({ commission });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal memperbarui data komisi.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.delete(
+    '/api/commissions/:id',
+    requireAuth,
+    requireRole(['super_admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        await store.deleteCommission(String(req.params.id), req.authUser!);
+        res.json({ ok: true });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal menghapus data komisi.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.get(
+    '/api/commission-payouts',
+    requireAuth,
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const payouts = await store.listCommissionPayoutsForUser(req.authUser!);
+        res.json({ payouts });
+      } catch {
+        res.status(500).json({ error: 'Gagal memuat data pengajuan pencairan komisi.' });
+      }
+    },
+  );
+
+  app.patch(
+    '/api/commissions/:id/saving-mode',
+    requireAuth,
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const mode = req.body?.savingMode === 'saved' ? 'saved' : 'saved';
+        const commission = await store.setCommissionSavingMode(
+          String(req.params.id),
+          mode,
+          req.authUser!,
+        );
+        res.json({ commission });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal memperbarui mode tabungan komisi.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/commission-payouts',
+    requireAuth,
+    requireRole(['super_admin', 'admin', 'partner_group', 'partner']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const commissionIds = Array.isArray(req.body?.commissionIds)
+          ? (req.body.commissionIds as unknown[]).map((id) => String(id || '').trim()).filter(Boolean)
+          : [];
+        const bankAccountInfo =
+          typeof req.body?.bankAccountInfo === 'string' ? req.body.bankAccountInfo : undefined;
+        const notes = typeof req.body?.notes === 'string' ? req.body.notes : undefined;
+
+        const payout = await store.createCommissionPayoutRequest({
+          commissionIds,
+          bankAccountInfo,
+          notes,
+          actorUser: req.authUser!,
+        });
+        res.status(201).json({ payout });
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Gagal mengajukan pencairan komisi Partner Grup.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.patch(
+    '/api/commission-payouts/:id/approve',
+    requireAuth,
+    requireRole(['super_admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const cashBankAccountId = String(req.body?.cashBankAccountId || '').trim();
+        const notes = typeof req.body?.notes === 'string' ? req.body.notes : undefined;
+        const transferProofUrl =
+          typeof req.body?.transferProofUrl === 'string'
+            ? req.body.transferProofUrl
+            : typeof req.body?.proofUrl === 'string'
+              ? req.body.proofUrl
+              : undefined;
+        const result = await store.approveCommissionPayoutRequest(String(req.params.id), {
+          cashBankAccountId,
+          notes,
+          transferProofUrl,
+          actorUser: req.authUser!,
+        });
+        res.json(result);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Gagal menyetujui pencairan komisi Partner Grup.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.patch(
+    '/api/commission-payouts/:id/reject',
+    requireAuth,
+    requireRole(['super_admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+        const result = await store.rejectCommissionPayoutRequest(String(req.params.id), {
+          reason,
+          actorUser: req.authUser!,
+        });
+        res.json(result);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Gagal menolak pengajuan pencairan komisi.';
         res.status(400).json({ error: message });
       }
     },
@@ -2983,11 +3150,18 @@ async function startServer(): Promise<void> {
           marketDiscounts?: Record<string, Partial<UserDiscountRule>>;
           partnerCode?: string;
           commissionRatePct?: number;
+          isGroupLeader?: boolean;
+          parentPartnerCode?: string;
+          parentPartnerId?: string;
+          resellerCashbackPct?: number;
+          subResellerIds?: string[];
         };
+        const allowedRoles: UserRole[] = ['super_admin', 'admin', 'partner_group', 'partner', 'client'];
         if (
           !body.name?.trim() ||
           !body.email?.trim() ||
           !body.role ||
+          !allowedRoles.includes(body.role) ||
           !body.password ||
           body.password.length < 6
         ) {
@@ -3010,6 +3184,11 @@ async function startServer(): Promise<void> {
           marketDiscounts: body.marketDiscounts,
           partnerCode: body.partnerCode,
           commissionRatePct: body.commissionRatePct,
+          isGroupLeader: body.isGroupLeader,
+          parentPartnerCode: body.parentPartnerCode,
+          parentPartnerId: body.parentPartnerId,
+          resellerCashbackPct: body.resellerCashbackPct,
+          subResellerIds: Array.isArray(body.subResellerIds) ? body.subResellerIds : undefined,
         });
         res.status(201).json({ user });
       } catch (err) {
@@ -3039,9 +3218,14 @@ async function startServer(): Promise<void> {
           marketDiscounts?: Record<string, Partial<UserDiscountRule>>;
           commissionRatePct?: number;
           partnerCode?: string;
+          isGroupLeader?: boolean;
+          parentPartnerCode?: string;
+          parentPartnerId?: string;
+          resellerCashbackPct?: number;
+          subResellerIds?: string[];
           newPassword?: string;
         };
-        const allowedRoles: UserRole[] = ['super_admin', 'admin', 'partner', 'client'];
+        const allowedRoles: UserRole[] = ['super_admin', 'admin', 'partner_group', 'partner', 'client'];
         if (rawBody.role !== undefined && !allowedRoles.includes(rawBody.role)) {
           res.status(400).json({ error: 'Role pengguna tidak valid.' });
           return;
@@ -3068,6 +3252,19 @@ async function startServer(): Promise<void> {
               ? rawBody.commissionRatePct
               : undefined,
           partnerCode: typeof rawBody.partnerCode === 'string' ? rawBody.partnerCode : undefined,
+          isGroupLeader:
+            typeof rawBody.isGroupLeader === 'boolean' ? rawBody.isGroupLeader : undefined,
+          parentPartnerCode:
+            typeof rawBody.parentPartnerCode === 'string' ? rawBody.parentPartnerCode : undefined,
+          parentPartnerId:
+            typeof rawBody.parentPartnerId === 'string' ? rawBody.parentPartnerId : undefined,
+          resellerCashbackPct:
+            typeof rawBody.resellerCashbackPct === 'number'
+              ? rawBody.resellerCashbackPct
+              : undefined,
+          subResellerIds: Array.isArray(rawBody.subResellerIds)
+            ? rawBody.subResellerIds
+            : undefined,
           newPassword:
             typeof rawBody.newPassword === 'string' && rawBody.newPassword.trim().length >= 6
               ? rawBody.newPassword

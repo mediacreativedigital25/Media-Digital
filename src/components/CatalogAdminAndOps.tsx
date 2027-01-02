@@ -41,7 +41,7 @@ import { BusinessLinesSection } from './BusinessLinesSection.tsx';
 import { useAlert, useConfirm, useLoading } from './ConfirmDialog.tsx';
 import { PageFilterBar } from './PageFilterBar.tsx';
 import { ProductCategoriesSection } from './ProductCategoriesSection.tsx';
-import { UsersManagementSection } from './UsersManagementSection.tsx';
+import { UsersManagementSection, type UserRouteState } from './UsersManagementSection.tsx';
 
 export type ProductRouteState =
   | { view: 'list' }
@@ -69,6 +69,8 @@ interface CatalogAdminAndOpsProps {
   supabaseSchemaSql?: string;
   productRoute?: ProductRouteState;
   onProductRouteChange?: (next: ProductRouteState) => void;
+  userRoute?: UserRouteState;
+  onUserRouteChange?: (next: UserRouteState) => void;
   onRefresh: () => Promise<void>;
 }
 
@@ -86,6 +88,8 @@ export function CatalogAdminAndOps({
   supabaseSchemaSql,
   productRoute,
   onProductRouteChange,
+  userRoute,
+  onUserRouteChange,
   onRefresh,
 }: CatalogAdminAndOpsProps) {
   const confirm = useConfirm();
@@ -2081,6 +2085,8 @@ export function CatalogAdminAndOps({
         currentUser={currentUser}
         users={users}
         businessLines={businessLines}
+        userRoute={userRoute}
+        onUserRouteChange={onUserRouteChange}
         onRefresh={onRefresh}
       />
     );

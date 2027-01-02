@@ -5,6 +5,7 @@ import type { PublicUser, UserRole } from '../types/domain.ts';
 const ROLE_LABELS: Record<UserRole, string> = {
   super_admin: 'Super Admin',
   admin: 'Admin Operasional',
+  partner_group: 'Partner Grup',
   partner: 'Partner Reseller',
   client: 'Client',
 };

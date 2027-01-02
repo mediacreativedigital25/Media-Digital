@@ -115,7 +115,7 @@ function buildUserSheetRows(users: PublicUser[]): Array<Array<string | number>> 
       String(u.role),
       u.isActive ? 'Aktif' : 'Nonaktif',
       String(u.partnerCode || ''),
-      u.role === 'partner' ? u.commissionRatePct ?? 15 : '',
+      u.role === 'partner' || u.role === 'partner_group' ? u.commissionRatePct ?? 15 : '',
       (u.marketBusinessLineKeys || []).join('|'),
       String(u.discountSetting?.type || 'none'),
       u.discountSetting?.value ?? 0,
@@ -346,6 +346,7 @@ export function normalizeRoleValue(raw?: string): UserRole | null {
   if (!val) return null;
   if (val === 'super_admin' || val === 'superadmin') return 'super_admin';
   if (val === 'admin' || val === 'admin_operasional' || val === 'administrator') return 'admin';
+  if (val === 'partner_group' || val === 'partner_grup' || val === 'grup_partner') return 'partner_group';
   if (val === 'partner' || val === 'partner_reseller' || val === 'reseller') return 'partner';
   if (val === 'client' || val === 'klien' || val === 'pelanggan' || val === 'customer') return 'client';
   return null;
@@ -506,7 +507,7 @@ function mapRawObjectToImportRow(
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     validationError = 'Email tidak valid atau kosong.';
   } else if (rawRole && !parsedRole) {
-    validationError = `Role "${rawRole}" tidak dikenali (gunakan: super_admin, admin, partner, client).`;
+    validationError = `Role "${rawRole}" tidak dikenali (gunakan: super_admin, admin, partner_group, partner, client).`;
   } else if (password && password.length < 6) {
     validationError = 'Kata sandi di file minimal 6 karakter (atau kosongkan).';
   }

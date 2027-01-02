@@ -76,7 +76,7 @@ const CHECKOUT_STEPS: Array<{ step: CheckoutStep; label: string }> = [
 export function CheckoutPage({
   items,
   products,
-  partnerCodes,
+  partnerCodes: _partnerCodes,
   paymentMethods,
   businessSettings,
   currentUser,
@@ -99,7 +99,6 @@ export function CheckoutPage({
 
   const [step, setStep] = useState<CheckoutStep>(1);
   const [notes, setNotes] = useState('');
-  const [partnerCode, setPartnerCode] = useState(currentUser?.partnerCode || '');
   const [clientName, setClientName] = useState(currentUser?.name || '');
   const [clientEmail, setClientEmail] = useState(currentUser?.email || '');
   const [clientPhone, setClientPhone] = useState(currentUser?.phone || '');
@@ -126,9 +125,6 @@ export function CheckoutPage({
     setClientName((prev) => prev || currentUser.name || '');
     setClientEmail((prev) => prev || currentUser.email || '');
     setClientPhone((prev) => prev || currentUser.phone || '');
-    if (currentUser.partnerCode) {
-      setPartnerCode((prev) => prev || currentUser.partnerCode || '');
-    }
   }, [currentUser]);
 
   const catalogPaymentMethods = useMemo(
@@ -302,12 +298,6 @@ export function CheckoutPage({
     }
   }
 
-  const matchedPartner = useMemo(() => {
-    const clean = partnerCode.trim().toUpperCase();
-    if (!clean) return null;
-    return partnerCodes.find((p) => p.code.toUpperCase() === clean) || null;
-  }, [partnerCode, partnerCodes]);
-
   const selectedMethod = useMemo(
     () =>
       catalogPaymentMethods.find((m) => m.id === selectedPaymentMethodId) ||
@@ -369,7 +359,7 @@ export function CheckoutPage({
           clientName: clientName.trim(),
           clientEmail: clientEmail.trim(),
           clientPhone: clientPhone.trim(),
-          partnerCode: partnerCode.trim() || undefined,
+          partnerCode: currentUser?.partnerCode || undefined,
           voucherCode: appliedVoucher?.code || undefined,
           paymentMethodId: selectedMethod?.id || undefined,
           notes: notes.trim(),
@@ -799,32 +789,6 @@ export function CheckoutPage({
                       />
                     </div>
 
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                        Kode Partner / Reseller (Opsional)
-                      </label>
-                      <input
-                        type="text"
-                        value={partnerCode}
-                        onChange={(e) => setPartnerCode(e.target.value)}
-                        placeholder="Misal: PARTNER-NWO"
-                        className="mt-1.5 w-full rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-sm uppercase focus:border-[#1677FF] focus:outline-none dark:border-slate-700 dark:bg-slate-800"
-                      />
-                      {partnerCode.trim() && (
-                        <p
-                          className={`mt-1 text-[11px] ${
-                            matchedPartner
-                              ? 'text-[#52C41A]'
-                              : 'text-slate-500 dark:text-slate-400'
-                          }`}
-                        >
-                          {matchedPartner
-                            ? `Terhubung dengan partner: ${matchedPartner.name}`
-                            : 'Kode partner tidak terdaftar (pesanan tetap diproses reguler)'}
-                        </p>
-                      )}
-                    </div>
-
                     <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E6E8EC] pt-4 dark:border-slate-800">
                       <button
                         type="button"
@@ -1102,14 +1066,6 @@ export function CheckoutPage({
                             {clientEmail}
                           </dd>
                         </div>
-                        {matchedPartner && (
-                          <div>
-                            <dt className="text-slate-500">Partner</dt>
-                            <dd className="font-mono-tabular font-medium text-[#1D2129] dark:text-white">
-                              {matchedPartner.code}
-                            </dd>
-                          </div>
-                        )}
                       </dl>
                       {notes.trim() && (
                         <div className="mt-2.5 border-t border-[#E6E8EC] pt-2 dark:border-slate-700">
