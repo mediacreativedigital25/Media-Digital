@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { PublicUser, UserRole } from '../src/types/domain.ts';
 
-const EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
+let ephemeralSecretCache: string | null = null;
 
 export function isSessionSecretConfigured(): boolean {
   const configured = process.env.SESSION_SECRET?.trim();
@@ -17,7 +17,11 @@ if (process.env.NODE_ENV === 'production' && !isSessionSecretConfigured()) {
 
 function getSessionSecret(): string {
   const configured = process.env.SESSION_SECRET?.trim();
-  return configured && configured.length >= 16 ? configured : EPHEMERAL_SECRET;
+  if (configured && configured.length >= 16) return configured;
+  if (!ephemeralSecretCache) {
+    ephemeralSecretCache = crypto.randomBytes(32).toString('hex');
+  }
+  return ephemeralSecretCache;
 }
 
 export function hashPassword(password: string): string {

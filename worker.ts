@@ -17,11 +17,14 @@ process.env.CLOUDFLARE_WORKER = 'true';
 process.env.DISABLE_SHARP = 'true';
 
 const VIRTUAL_PORT = 3000;
-const appPromise = createApp({ worker: true });
+let appPromise: Promise<import('express').Express> | null = null;
 
 let listenerReady = false;
 async function ensureListener(): Promise<void> {
   if (listenerReady) return;
+  if (!appPromise) {
+    appPromise = createApp({ worker: true });
+  }
   const app = await appPromise;
   app.listen(VIRTUAL_PORT);
   listenerReady = true;
