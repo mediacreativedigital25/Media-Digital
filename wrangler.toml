@@ -1,4 +1,4 @@
-name = "media-creative-digital-api"
+name = "media-digital"
 main = "worker.ts"
 compatibility_date = "2025-09-01"
 compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
@@ -14,6 +14,7 @@ SUPABASE_STORAGE_BUCKET = "mcd-media"
 sharp = "./server/worker-shims/sharp.ts"
 vite = "./server/worker-shims/vite.ts"
 "dotenv/config" = "./server/worker-shims/dotenv.ts"
+"iconv-lite" = "./server/worker-shims/iconv-lite.ts"
 
 # Pasang secret berikut di Cloudflare Dashboard (Workers & Pages -> Settings -> Variables and Secrets)
 # atau melalui CLI:
