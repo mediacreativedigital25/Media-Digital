@@ -116,6 +116,23 @@ function resolvePublicBaseUrl(req?: Request): string {
     return clean;
   }
   if (req) {
+    const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    if (/^https?:\/\//i.test(rawOrigin)) {
+      try {
+        const parsedOrigin = new URL(rawOrigin);
+        const hostname = parsedOrigin.hostname.toLowerCase();
+        if (
+          hostname &&
+          hostname !== 'localhost' &&
+          hostname !== '127.0.0.1' &&
+          hostname !== '0.0.0.0'
+        ) {
+          return `${parsedOrigin.protocol}//${parsedOrigin.host}`.replace(/\/+$/, '');
+        }
+      } catch {
+        // Ignore malformed Origin header and fall through to host header
+      }
+    }
     const rawHost =
       (typeof req.headers['x-forwarded-host'] === 'string'
         ? req.headers['x-forwarded-host'].split(',')[0]?.trim()

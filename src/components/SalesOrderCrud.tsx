@@ -104,7 +104,7 @@ export function SalesOrderCrud({
   const canEditTransactionDate = currentUser.role === 'super_admin';
   const [lineFilter, setLineFilter] = useState<'all' | BusinessLineKey>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | SalesOrderStatus>('all');
-  const [sourceFilter, setSourceFilter] = useState<'all' | 'wordpress' | 'manual'>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'wordpress' | 'checkout' | 'manual'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -362,7 +362,12 @@ export function SalesOrderCrud({
     return salesOrders.filter((so) => {
       const matchLine = lineFilter === 'all' || so.businessLineKey === lineFilter;
       const matchStatus = statusFilter === 'all' || so.status === statusFilter;
-      const resolvedSource = so.source === 'wordpress' ? 'wordpress' : 'manual';
+      const resolvedSource =
+        so.source === 'wordpress'
+          ? 'wordpress'
+          : so.source === 'checkout'
+            ? 'checkout'
+            : 'manual';
       const matchSource = sourceFilter === 'all' || resolvedSource === sourceFilter;
       const matchFrom = !dateFrom || so.soDate >= dateFrom;
       const matchTo = !dateTo || so.soDate <= dateTo;
@@ -1648,10 +1653,16 @@ export function SalesOrderCrud({
                     className={
                       detailSo.source === 'wordpress'
                         ? 'text-[#1677FF] dark:text-blue-400'
-                        : undefined
+                        : detailSo.source === 'checkout'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : undefined
                     }
                   >
-                    {detailSo.source === 'wordpress' ? 'Auto Sync' : 'Manual'}
+                    {detailSo.source === 'wordpress'
+                      ? 'Auto Sync'
+                      : detailSo.source === 'checkout'
+                        ? 'Checkout'
+                        : 'Manual'}
                   </span>
                   {detailSo.wpPostId && (
                     <span className="font-mono-tabular text-[11px] text-slate-400">
@@ -1939,12 +1950,13 @@ export function SalesOrderCrud({
             <select
               value={sourceFilter}
               onChange={(e) =>
-                setSourceFilter(e.target.value as 'all' | 'wordpress' | 'manual')
+                setSourceFilter(e.target.value as 'all' | 'wordpress' | 'checkout' | 'manual')
               }
               className="rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs font-medium dark:border-slate-700 dark:bg-slate-800"
             >
               <option value="all">Semua Source</option>
               <option value="wordpress">Auto Sync</option>
+              <option value="checkout">Checkout</option>
               <option value="manual">Manual</option>
             </select>
           </>
@@ -2057,10 +2069,16 @@ export function SalesOrderCrud({
                           className={`font-medium ${
                             so.source === 'wordpress'
                               ? 'text-[#1677FF] dark:text-blue-400'
-                              : 'text-slate-600 dark:text-slate-300'
+                              : so.source === 'checkout'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-600 dark:text-slate-300'
                           }`}
                         >
-                          {so.source === 'wordpress' ? 'Auto Sync' : 'Manual'}
+                          {so.source === 'wordpress'
+                            ? 'Auto Sync'
+                            : so.source === 'checkout'
+                              ? 'Checkout'
+                              : 'Manual'}
                         </div>
                         {so.wpPostId && (
                           <div className="font-mono-tabular text-[11px] text-slate-400">

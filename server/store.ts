@@ -26,6 +26,7 @@ import type {
   OrderRecord,
   OrderStatus,
   PaymentSchemeType,
+  PaymentStatus,
   Product,
   ProductBillingScheme,
   ProductCategory,
@@ -1129,6 +1130,252 @@ class StoreRepository {
     }
   }
 
+  private formatUserAddress(user?: StoredUser): string | undefined {
+    if (!user?.address) return undefined;
+    const parts = [
+      user.address.streetAddress,
+      user.address.villageName,
+      user.address.districtName,
+      user.address.regencyName,
+      user.address.provinceName,
+      user.address.postalCode,
+    ].filter(Boolean);
+    return parts.length > 0 ? parts.join(', ') : undefined;
+  }
+
+  private generateUniqueSoNumber(soDate: string, existingNumbers?: Set<string>): string {
+    const parsed = new Date(`${soDate}T00:00:00Z`);
+    const safeDate = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+    const ym = `${safeDate.getUTCFullYear()}${String(safeDate.getUTCMonth() + 1).padStart(2, '0')}`;
+    let counter = typeof this.state.soCounter === 'number' && this.state.soCounter >= 1 ? this.state.soCounter : 1;
+    let soNumber = `SO${ym}${String(counter).padStart(4, '0')}`;
+    while (existingNumbers?.has(soNumber.toUpperCase())) {
+      counter += 1;
+      soNumber = `SO${ym}${String(counter).padStart(4, '0')}`;
+    }
+    this.state.soCounter = counter + 1;
+    existingNumbers?.add(soNumber.toUpperCase());
+    return soNumber;
+  }
+
+  private buildSalesRecordsFromOrder(
+    order: OrderRecord,
+    opts: {
+      matchingClient?: StoredUser;
+      createdBy: string;
+      existingSo?: SalesOrder;
+      existingSoNumbers?: Set<string>;
+    },
+  ): { salesOrder: SalesOrder; salesInvoice: SalesInvoice; createdSo: boolean } {
+    const createdAtIso = order.createdAt || new Date().toISOString();
+    const parsedCreated = new Date(createdAtIso);
+    const safeDate = Number.isNaN(parsedCreated.getTime()) ? new Date() : parsedCreated;
+    const invoiceDate = `${safeDate.getUTCFullYear()}-${String(safeDate.getUTCMonth() + 1).padStart(2, '0')}-${String(safeDate.getUTCDate()).padStart(2, '0')}`;
+    const dueObj = new Date(safeDate.getTime() + 7 * 24 * 60 * 60 * 1000);
+    const dueDate = `${dueObj.getUTCFullYear()}-${String(dueObj.getUTCMonth() + 1).padStart(2, '0')}-${String(dueObj.getUTCDate()).padStart(2, '0')}`;
+
+    const salesItems: SalesOrderItem[] =
+      Array.isArray(order.items) && order.items.length > 0
+        ? order.items.map((it) => ({
+            productId: it.productId,
+            productName: it.productName,
+            businessLineKey: it.businessLineKey,
+            businessLineName: it.businessLineName,
+            qty: Math.max(1, it.qty || 1),
+            unitPrice: it.unitPrice,
+            subtotal: it.subtotal,
+          }))
+        : [
+            {
+              productId: order.productId,
+              productName: order.productName,
+              businessLineKey: order.businessLineKey,
+              businessLineName: order.businessLineName,
+              qty: Math.max(1, order.quantity || 1),
+              unitPrice:
+                order.unitPrice > 0
+                  ? order.unitPrice
+                  : order.totalAmount + (order.discountAmount || 0),
+              subtotal:
+                order.unitPrice > 0
+                  ? order.unitPrice * Math.max(1, order.quantity || 1)
+                  : order.totalAmount + (order.discountAmount || 0),
+            },
+          ];
+
+    const itemsSubtotal = salesItems.reduce((sum, it) => sum + it.subtotal, 0);
+    const discountAmount = Math.max(0, order.discountAmount || 0);
+    const subtotalAmount =
+      itemsSubtotal > 0 ? itemsSubtotal : Math.max(order.totalAmount + discountAmount, order.totalAmount);
+    const totalAmount = Math.max(0, order.totalAmount);
+    const paymentStatus: PaymentStatus = order.paymentStatus || 'unpaid';
+    const isPaid = paymentStatus === 'paid';
+    const isVoid =
+      paymentStatus === 'void' ||
+      paymentStatus === 'refunded' ||
+      order.orderStatus === 'dibatalkan';
+    const paidAmount = isPaid ? totalAmount : 0;
+    const remainingAmount = isPaid || isVoid ? 0 : totalAmount;
+    const soStatus: SalesOrderStatus = isVoid ? 'cancelled' : isPaid ? 'completed' : 'invoiced';
+
+    const noteParts: string[] = [];
+    if (order.notes?.trim()) noteParts.push(order.notes.trim());
+    if (order.voucherCode) {
+      noteParts.push(`Voucher: ${order.voucherCode}`);
+    }
+    const notesText = noteParts.join(' · ');
+
+    const clientUser =
+      opts.matchingClient ??
+      this.state.users.find(
+        (u) =>
+          (order.clientUserId && u.id === order.clientUserId) ||
+          (order.clientEmail && u.email.toLowerCase() === order.clientEmail.toLowerCase()),
+      );
+
+    let salesOrder: SalesOrder;
+    let createdSo = false;
+    if (opts.existingSo) {
+      salesOrder = opts.existingSo;
+      salesOrder.linkedInvoiceNumber = order.invoiceNumber;
+      salesOrder.status = soStatus;
+      salesOrder.updatedAt = createdAtIso;
+    } else {
+      const soNumber = this.generateUniqueSoNumber(invoiceDate, opts.existingSoNumbers);
+      salesOrder = {
+        id: `so-${crypto.randomUUID().slice(0, 8)}`,
+        soNumber,
+        soDate: invoiceDate,
+        businessLineKey: order.businessLineKey,
+        businessLineName: order.businessLineName,
+        customerCode: clientUser?.userCode,
+        customerName: order.clientName,
+        customerEmail: order.clientEmail,
+        customerPhone: order.clientPhone,
+        partnerCode: order.partnerCode,
+        partnerId: order.partnerId,
+        partnerName: order.partnerName,
+        source: 'checkout',
+        items: salesItems.map((it) => ({ ...it })),
+        subtotalAmount,
+        discountAmount,
+        voucherCode: order.voucherCode,
+        voucherDiscountAmount: order.voucherDiscountAmount,
+        totalAmount,
+        notes: notesText || `Order dari Checkout Katalog (${order.invoiceNumber})`,
+        status: soStatus,
+        linkedInvoiceNumber: order.invoiceNumber,
+        createdBy: opts.createdBy,
+        createdAt: createdAtIso,
+        updatedAt: createdAtIso,
+      };
+      createdSo = true;
+    }
+
+    const salesInvoice: SalesInvoice = {
+      id: `inv-${crypto.randomUUID().slice(0, 8)}`,
+      invoiceNumber: order.invoiceNumber,
+      invoiceDate,
+      dueDate,
+      soId: salesOrder.id,
+      soNumber: salesOrder.soNumber,
+      soDate: salesOrder.soDate,
+      businessLineKey: order.businessLineKey,
+      businessLineName: order.businessLineName,
+      customerCode: salesOrder.customerCode || clientUser?.userCode,
+      customerName: order.clientName,
+      customerEmail: order.clientEmail,
+      customerPhone: order.clientPhone,
+      customerAddress: this.formatUserAddress(clientUser),
+      partnerCode: order.partnerCode,
+      partnerId: order.partnerId,
+      partnerName: order.partnerName,
+      source: salesOrder.source || 'checkout',
+      items: salesItems.map((it) => ({ ...it })),
+      subtotalAmount,
+      discountAmount,
+      totalAmount,
+      notes: notesText,
+      paymentStatus,
+      paidAmount,
+      remainingAmount,
+      linkedOrderId: order.id,
+      paidAt: isPaid ? order.paidAt || createdAtIso : undefined,
+      createdBy: opts.createdBy,
+      createdAt: createdAtIso,
+      updatedAt: createdAtIso,
+    };
+
+    return { salesOrder, salesInvoice, createdSo };
+  }
+
+  private async ensureOrdersSyncedToSalesRecords(): Promise<void> {
+    if (!Array.isArray(this.state.salesOrders)) this.state.salesOrders = [];
+    if (!Array.isArray(this.state.salesInvoices)) this.state.salesInvoices = [];
+    const orders = this.state.orders || [];
+    if (orders.length === 0) return;
+
+    const existingInvNumbers = new Set(
+      this.state.salesInvoices
+        .map((inv) => (inv.invoiceNumber || '').trim().toUpperCase())
+        .filter(Boolean),
+    );
+    const existingLinkedOrderIds = new Set(
+      this.state.salesInvoices.map((inv) => inv.linkedOrderId).filter(Boolean) as string[],
+    );
+    const existingSoNumbers = new Set(
+      this.state.salesOrders
+        .map((so) => (so.soNumber || '').trim().toUpperCase())
+        .filter(Boolean),
+    );
+    const soByInvoiceNumber = new Map<string, SalesOrder>();
+    for (const so of this.state.salesOrders) {
+      if (so.linkedInvoiceNumber) {
+        soByInvoiceNumber.set(so.linkedInvoiceNumber.trim().toUpperCase(), so);
+      }
+    }
+
+    // Iterate oldest-to-newest so generated SO numbers stay chronological
+    const chronological = [...orders].sort((a, b) =>
+      (a.createdAt || '').localeCompare(b.createdAt || ''),
+    );
+    let backfilledCount = 0;
+
+    for (const ord of chronological) {
+      const invKey = (ord.invoiceNumber || '').trim().toUpperCase();
+      if (!invKey) continue;
+      if (existingLinkedOrderIds.has(ord.id) || existingInvNumbers.has(invKey)) {
+        continue;
+      }
+
+      const existingSo = soByInvoiceNumber.get(invKey);
+      const { salesOrder, salesInvoice, createdSo } = this.buildSalesRecordsFromOrder(ord, {
+        createdBy: 'Checkout Katalog',
+        existingSo,
+        existingSoNumbers,
+      });
+
+      if (createdSo) {
+        this.state.salesOrders.unshift(salesOrder);
+        soByInvoiceNumber.set(invKey, salesOrder);
+      }
+      this.state.salesInvoices.unshift(salesInvoice);
+      existingInvNumbers.add(invKey);
+      existingLinkedOrderIds.add(ord.id);
+      backfilledCount += 1;
+    }
+
+    if (backfilledCount > 0) {
+      // Keep newest records first
+      this.state.salesOrders.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      this.state.salesInvoices.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      await this.persist();
+      console.info(
+        `[store] Sinkronisasi otomatis ${backfilledCount} pesanan checkout ke Sales Order & Invoice.`,
+      );
+    }
+  }
+
   private async ensurePrimarySuperAdmin(): Promise<void> {
     const targetEmail = '64.iklas@gmail.com';
     const defaultHash =
@@ -1174,6 +1421,7 @@ class StoreRepository {
           this.initialized = true;
           await this.ensurePrimarySuperAdmin();
           await this.ensureUserCodes();
+          await this.ensureOrdersSyncedToSalesRecords();
           if (normalized.patched) {
             await this.persist();
           }
@@ -1196,6 +1444,7 @@ class StoreRepository {
             this.initialized = true;
             await this.ensurePrimarySuperAdmin();
             await this.ensureUserCodes();
+            await this.ensureOrdersSyncedToSalesRecords();
             await syncStateToSupabaseTables(this.supabase, this.state, this.syncCache, {
               force: true,
               alsoWriteSnapshot: true,
@@ -1219,6 +1468,7 @@ class StoreRepository {
           this.initialized = true;
           await this.ensurePrimarySuperAdmin();
           await this.ensureUserCodes();
+          await this.ensureOrdersSyncedToSalesRecords();
           return;
         }
 
@@ -1276,6 +1526,7 @@ class StoreRepository {
     this.initialized = true;
     await this.ensurePrimarySuperAdmin();
     await this.ensureUserCodes();
+    await this.ensureOrdersSyncedToSalesRecords();
   }
 
   private saveLocal(): void {
@@ -3010,7 +3261,20 @@ class StoreRepository {
       createdAt: now.toISOString(),
     };
 
+    const existingSoNumbers = new Set(
+      (this.state.salesOrders || [])
+        .map((so) => (so.soNumber || '').trim().toUpperCase())
+        .filter(Boolean),
+    );
+    const { salesOrder, salesInvoice } = this.buildSalesRecordsFromOrder(order, {
+      matchingClient,
+      createdBy: input.actorUser?.name || 'Checkout Katalog',
+      existingSoNumbers,
+    });
+
     this.state.orders.unshift(order);
+    this.state.salesOrders.unshift(salesOrder);
+    this.state.salesInvoices.unshift(salesInvoice);
     await this.persist();
     return order;
   }

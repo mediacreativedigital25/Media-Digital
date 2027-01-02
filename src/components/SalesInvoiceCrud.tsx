@@ -1023,10 +1023,16 @@ export function SalesInvoiceCrud({
                     className={
                       detailInvoice.source === 'wordpress'
                         ? 'text-[#1677FF] dark:text-blue-400'
-                        : undefined
+                        : detailInvoice.source === 'checkout'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : undefined
                     }
                   >
-                    {detailInvoice.source === 'wordpress' ? 'Auto Sync' : 'Manual'}
+                    {detailInvoice.source === 'wordpress'
+                      ? 'Auto Sync'
+                      : detailInvoice.source === 'checkout'
+                        ? 'Checkout'
+                        : 'Manual'}
                   </span>
                   {detailInvoice.wpPostId && (
                     <span className="font-mono-tabular text-[11px] text-slate-400">

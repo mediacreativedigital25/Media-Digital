@@ -377,7 +377,7 @@ export interface SalesOrder {
   partnerCode?: string;
   partnerId?: string;
   partnerName?: string;
-  source?: 'manual' | 'wordpress';
+  source?: 'manual' | 'wordpress' | 'checkout';
   clientName?: string;
   wpPostId?: string;
   wpPostUrl?: string;
@@ -421,7 +421,7 @@ export interface SalesInvoice {
   partnerCode?: string;
   partnerId?: string;
   partnerName?: string;
-  source?: 'manual' | 'wordpress';
+  source?: 'manual' | 'wordpress' | 'checkout';
   clientName?: string;
   wpPostId?: string;
   wpPostUrl?: string;
