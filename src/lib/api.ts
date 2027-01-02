@@ -85,6 +85,20 @@ export class ApiError extends Error {
   }
 }
 
+export function getApiBaseUrl(): string {
+  const configured =
+    import.meta.env.VITE_API_BASE_URL && import.meta.env.VITE_API_BASE_URL.trim()
+      ? import.meta.env.VITE_API_BASE_URL.trim().replace(/\/+$/, '')
+      : '';
+  return configured;
+}
+
+export function buildApiUrl(path: string): string {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  const base = getApiBaseUrl();
+  return base ? `${base}${cleanPath}` : cleanPath;
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit & { token?: string | null } = {},
@@ -98,12 +112,7 @@ export async function apiFetch<T>(
     mergedHeaders.set('Content-Type', 'application/json');
   }
 
-  const apiBase =
-    import.meta.env.VITE_API_BASE_URL && import.meta.env.VITE_API_BASE_URL.trim()
-      ? import.meta.env.VITE_API_BASE_URL.trim().replace(/\/+$/, '')
-      : '';
-  const cleanPath = path.startsWith('/') ? path : `/${path}`;
-  const fullUrl = `${apiBase}${cleanPath}`;
+  const fullUrl = buildApiUrl(path);
 
   let res: Response;
   try {

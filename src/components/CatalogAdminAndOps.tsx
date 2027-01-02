@@ -22,6 +22,7 @@ import {
   apiFetch,
   formatDateTime,
   formatRupiah,
+  getApiBaseUrl,
   getBillingSchemeLabel,
   getBillingSchemeSuffix,
   isSafeMediaUrl,
@@ -2093,14 +2094,14 @@ export function CatalogAdminAndOps({
   }
 
   // Infrastructure & Supabase Schema Reference
-  const wpWebhookUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/api/webhooks/wordpress/queinvite`
-      : '/api/webhooks/wordpress/queinvite';
-  const wpUsersWebhookUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/api/webhooks/wordpress/users`
-      : '/api/webhooks/wordpress/users';
+  const webhookBaseUrl =
+    getApiBaseUrl() || (typeof window !== 'undefined' ? window.location.origin : '');
+  const wpWebhookUrl = webhookBaseUrl
+    ? `${webhookBaseUrl}/api/webhooks/wordpress/queinvite`
+    : '/api/webhooks/wordpress/queinvite';
+  const wpUsersWebhookUrl = webhookBaseUrl
+    ? `${webhookBaseUrl}/api/webhooks/wordpress/users`
+    : '/api/webhooks/wordpress/users';
   const wpPhpSnippet = `// Paste di plugin Code Snippets (tanpa tag <?php)
 // Pilih tipe: PHP  |  Pilih lokasi: Run snippet everywhere
 // Ganti ISI_DENGAN_WP_WEBHOOK_SECRET dengan nilai WP_WEBHOOK_SECRET di server.

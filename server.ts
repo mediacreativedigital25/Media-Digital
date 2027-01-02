@@ -111,7 +111,7 @@ function formatRupiahServer(amount: number): string {
   }).format(amount);
 }
 
-const DEFAULT_PUBLIC_SITE_URL = 'https://media-creative-digital.up.railway.app';
+const DEFAULT_PUBLIC_SITE_URL = 'https://mediacreativedigital.id';
 const CS_INFO_PHONE = '085158636606';
 
 function resolvePublicBaseUrl(req?: Request): string {
