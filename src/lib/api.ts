@@ -44,6 +44,24 @@ export function formatDateTime(iso: string): string {
   }).format(date);
 }
 
+export function resolveMediaUrl(url?: string): string {
+  if (!url) return '';
+  const trimmed = url.trim();
+  const pathStyleMatch = trimmed.match(
+    /^https?:\/\/[a-f0-9]{32}\.r2\.cloudflarestorage\.com\/[^/]+\/(.+)$/i,
+  );
+  if (pathStyleMatch) {
+    return `/api/media/r2/${pathStyleMatch[1]}`;
+  }
+  const virtualStyleMatch = trimmed.match(
+    /^https?:\/\/[^/]+\.[a-f0-9]{32}\.r2\.cloudflarestorage\.com\/(.+)$/i,
+  );
+  if (virtualStyleMatch) {
+    return `/api/media/r2/${virtualStyleMatch[1]}`;
+  }
+  return trimmed;
+}
+
 export function isSafeMediaUrl(url?: string): boolean {
   if (!url) return false;
   if (url.startsWith('/')) return true;
@@ -68,7 +86,14 @@ export async function apiFetch<T>(
     mergedHeaders.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(path, {
+  const apiBase =
+    import.meta.env.VITE_API_BASE_URL && import.meta.env.VITE_API_BASE_URL.trim()
+      ? import.meta.env.VITE_API_BASE_URL.trim().replace(/\/+$/, '')
+      : '';
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  const fullUrl = `${apiBase}${cleanPath}`;
+
+  const res = await fetch(fullUrl, {
     ...rest,
     headers: mergedHeaders,
     body,

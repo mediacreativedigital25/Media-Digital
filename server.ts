@@ -16,6 +16,7 @@ import type {
   UserAddress,
   UserDiscountRule,
   UserRole,
+  VoucherDiscountType,
 } from './src/types/domain.ts';
 import {
   type AuthenticatedRequest,
@@ -28,6 +29,7 @@ import {
 import {
   dispatchFonnteWhatsApp,
   getActiveMediaMode,
+  getR2ObjectStream,
   getSupabaseStorageBucket,
   isFonnteConfigured,
   isR2Configured,
@@ -420,33 +422,68 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.post('/api/public/vouchers/validate', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as {
+        code?: string;
+        items?: Array<{ productId: string; quantity: number }>;
+      };
+      if (!body.code?.trim()) {
+        res.status(400).json({ error: 'Masukkan kode voucher terlebih dahulu.' });
+        return;
+      }
+      if (!Array.isArray(body.items) || body.items.length === 0) {
+        res.status(400).json({ error: 'Pilih minimal satu produk untuk menggunakan voucher.' });
+        return;
+      }
+      const sanitizedItems = body.items.map((it) => ({
+        productId: String(it.productId || ''),
+        quantity: Number(it.quantity ?? 1),
+      }));
+      const result = await store.validateVoucherPublic({
+        code: body.code,
+        items: sanitizedItems,
+      });
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Kode voucher tidak valid.';
+      res.status(400).json({ error: message });
+    }
+  });
+
   app.post('/api/public/orders', async (req: Request, res: Response) => {
     try {
       const body = req.body as {
         productId?: string;
+        quantity?: number;
+        items?: Array<{ productId: string; quantity: number }>;
         clientName?: string;
         clientEmail?: string;
         clientPhone?: string;
-        quantity?: number;
         notes?: string;
         partnerCode?: string;
+        voucherCode?: string;
         paymentMethodId?: string;
       };
 
-      if (!body.productId || !body.clientName?.trim() || !body.clientEmail?.trim() || !body.clientPhone?.trim()) {
-        res.status(400).json({ error: 'Nama, email, nomor WhatsApp, dan produk wajib diisi.' });
+      const hasItems =
+        (Array.isArray(body.items) && body.items.length > 0) || Boolean(body.productId);
+      if (!hasItems || !body.clientName?.trim() || !body.clientEmail?.trim() || !body.clientPhone?.trim()) {
+        res.status(400).json({ error: 'Nama, email, nomor WhatsApp, dan minimal satu produk wajib diisi.' });
         return;
       }
 
       const actorUser = await resolveOptionalUser(req);
       const order = await store.createOrder({
         productId: body.productId,
+        quantity: Number(body.quantity ?? 1),
+        items: body.items,
         clientName: body.clientName,
         clientEmail: body.clientEmail,
         clientPhone: normalizeIndoPhone(body.clientPhone),
-        quantity: Number(body.quantity ?? 1),
         notes: body.notes ?? '',
         partnerCode: body.partnerCode,
+        voucherCode: body.voucherCode,
         paymentMethodId: body.paymentMethodId,
         actorUser,
       });
@@ -457,11 +494,16 @@ async function startServer(): Promise<void> {
         accountInfo: order.paymentAccountInfo,
       });
 
+      const waProductLabel =
+        order.items && order.items.length > 1
+          ? order.items.map((it) => `${it.productName} (x${it.qty})`).join(', ')
+          : order.productName;
+
       const waMessage = buildInvoiceWaMessage({
         customerName: order.clientName,
         invoiceNumber: order.invoiceNumber,
         invoiceDate: order.createdAt,
-        productName: order.productName,
+        productName: waProductLabel,
         totalAmount: order.totalAmount,
         paymentMethodsText,
         req,
@@ -483,8 +525,9 @@ async function startServer(): Promise<void> {
         providerResponse: waResult.providerResponse,
       });
 
+      const hasAccount = await store.hasRegisteredUserEmail(order.clientEmail);
       const { estimatedCost: _est, commissionAmount: _comm, ...publicOrder } = order;
-      res.status(201).json({ order: publicOrder, notificationLog });
+      res.status(201).json({ order: publicOrder, notificationLog, hasAccount });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Gagal membuat pesanan.';
       res.status(400).json({ error: message });
@@ -529,6 +572,7 @@ async function startServer(): Promise<void> {
 
       const salesInv = await store.findSalesInvoicePublic(order.invoiceNumber);
       const paymentHistory = await store.listPublicPaymentsForInvoice(order.invoiceNumber);
+      const hasAccount = await store.hasRegisteredUserEmail(order.clientEmail);
       const salesInvoiceSummary = salesInv
         ? {
             invoiceNumber: salesInv.invoiceNumber,
@@ -550,10 +594,10 @@ async function startServer(): Promise<void> {
         : undefined;
 
       if (isStaff) {
-        res.json({ order, salesInvoiceSummary, paymentHistory });
+        res.json({ order, salesInvoiceSummary, paymentHistory, hasAccount });
       } else {
         const { estimatedCost: _est, commissionAmount: _comm, ...publicOrder } = order;
-        res.json({ order: publicOrder, salesInvoiceSummary, paymentHistory });
+        res.json({ order: publicOrder, salesInvoiceSummary, paymentHistory, hasAccount });
       }
     } catch {
       res.status(500).json({ error: 'Gagal memuat data invoice.' });
@@ -990,6 +1034,7 @@ async function startServer(): Promise<void> {
           customerEmail?: string;
           customerPhone?: string;
           partnerCode?: string;
+          voucherCode?: string;
           items?: Array<{ productId: string; qty: number; unitPrice?: number }>;
           discountAmount?: number;
           notes?: string;
@@ -1014,6 +1059,7 @@ async function startServer(): Promise<void> {
           customerEmail: body.customerEmail,
           customerPhone: normalizeIndoPhone(body.customerPhone),
           partnerCode: body.partnerCode,
+          voucherCode: body.voucherCode,
           items: body.items,
           discountAmount: body.discountAmount,
           notes: body.notes,
@@ -1023,6 +1069,152 @@ async function startServer(): Promise<void> {
         res.status(201).json({ salesOrder });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Gagal membuat Sales Order.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  // ── Voucher Promo Penjualan ─────────────────────────────────────────────────
+  app.get(
+    '/api/vouchers',
+    requireAuth,
+    requireRole(['super_admin', 'admin', 'partner']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const all = await store.listVouchers();
+        const actor = req.authUser!;
+        if (actor.role === 'super_admin' || actor.role === 'admin') {
+          res.json({ vouchers: all });
+          return;
+        }
+        res.json({ vouchers: all.filter((v) => v.isActive) });
+      } catch {
+        res.status(500).json({ error: 'Gagal memuat daftar voucher.' });
+      }
+    },
+  );
+
+  app.post(
+    '/api/sales-orders/validate-voucher',
+    requireAuth,
+    requireRole(['super_admin', 'admin', 'partner']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = req.body as {
+          code?: string;
+          items?: Array<{ productId: string; qty?: number; quantity?: number; unitPrice?: number }>;
+        };
+        if (!body.code?.trim()) {
+          res.status(400).json({ error: 'Masukkan kode voucher terlebih dahulu.' });
+          return;
+        }
+        if (!Array.isArray(body.items) || body.items.length === 0) {
+          res.status(400).json({ error: 'Tambahkan minimal satu produk sebelum menerapkan voucher.' });
+          return;
+        }
+        const isPartnerActor = req.authUser?.role === 'partner';
+        const result = await store.validateVoucherPublic({
+          code: body.code,
+          items: body.items.map((it) => ({
+            productId: String(it.productId || ''),
+            quantity: Number(it.qty ?? it.quantity ?? 1),
+            unitPrice: isPartnerActor ? undefined : it.unitPrice,
+          })),
+        });
+        res.json(result);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Kode voucher tidak valid.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.post(
+    '/api/vouchers',
+    requireAuth,
+    requireRole(['super_admin', 'admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = req.body as {
+          code?: string;
+          name?: string;
+          description?: string;
+          discountType?: VoucherDiscountType;
+          discountValue?: number;
+          maxDiscountAmount?: number;
+          minPurchaseAmount?: number;
+          usageLimit?: number;
+          businessLineKeys?: BusinessLineKey[];
+          startDate?: string;
+          endDate?: string;
+          isActive?: boolean;
+        };
+        if (!body.code?.trim() || !body.name?.trim()) {
+          res.status(400).json({ error: 'Kode voucher dan nama voucher wajib diisi.' });
+          return;
+        }
+        const voucher = await store.createVoucher({
+          code: body.code,
+          name: body.name,
+          description: body.description,
+          discountType: body.discountType === 'nominal' ? 'nominal' : 'percent',
+          discountValue: Number(body.discountValue ?? 0),
+          maxDiscountAmount: body.maxDiscountAmount,
+          minPurchaseAmount: body.minPurchaseAmount,
+          usageLimit: body.usageLimit,
+          businessLineKeys: body.businessLineKeys,
+          startDate: body.startDate,
+          endDate: body.endDate,
+          isActive: body.isActive,
+          actorUser: req.authUser!,
+        });
+        res.status(201).json({ voucher });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal membuat voucher.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.patch(
+    '/api/vouchers/:id',
+    requireAuth,
+    requireRole(['super_admin', 'admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = req.body as {
+          code?: string;
+          name?: string;
+          description?: string;
+          discountType?: VoucherDiscountType;
+          discountValue?: number;
+          maxDiscountAmount?: number | null;
+          minPurchaseAmount?: number;
+          usageLimit?: number | null;
+          businessLineKeys?: BusinessLineKey[];
+          startDate?: string | null;
+          endDate?: string | null;
+          isActive?: boolean;
+        };
+        const voucher = await store.updateVoucher(String(req.params.id), body);
+        res.json({ voucher });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal memperbarui voucher.';
+        res.status(400).json({ error: message });
+      }
+    },
+  );
+
+  app.delete(
+    '/api/vouchers/:id',
+    requireAuth,
+    requireRole(['super_admin', 'admin']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        await store.deleteVoucher(String(req.params.id));
+        res.json({ ok: true });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal menghapus voucher.';
         res.status(400).json({ error: message });
       }
     },
@@ -2287,6 +2479,84 @@ async function startServer(): Promise<void> {
     res.sendFile(resolved);
   });
 
+  app.get('/api/media/r2/*', async (req: Request, res: Response) => {
+    try {
+      const rawKey = String(req.params[0] || '').replace(/^\/+/, '');
+      if (!rawKey || rawKey.includes('..') || rawKey.includes('\\')) {
+        res.status(400).json({ error: 'Key media tidak valid.' });
+        return;
+      }
+
+      const result = await getR2ObjectStream(rawKey);
+      if (!result || !result.stream) {
+        res.status(404).json({ error: 'File media tidak ditemukan.' });
+        return;
+      }
+
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+
+      const ext = path.extname(rawKey).toLowerCase();
+      let contentType = result.contentType || '';
+      if (!contentType) {
+        if (ext === '.webp') contentType = 'image/webp';
+        else if (ext === '.png') contentType = 'image/png';
+        else if (ext === '.jpg' || ext === '.jpeg') contentType = 'image/jpeg';
+        else if (ext === '.gif') contentType = 'image/gif';
+        else if (ext === '.avif') contentType = 'image/avif';
+        else if (ext === '.heic') contentType = 'image/heic';
+        else if (ext === '.heif') contentType = 'image/heif';
+        else if (ext === '.pdf') contentType = 'application/pdf';
+        else contentType = 'application/octet-stream';
+      }
+      res.type(contentType);
+      if (contentType === 'application/pdf' || ext === '.pdf') {
+        res.setHeader('Content-Security-Policy', 'sandbox');
+      }
+      if (typeof result.contentLength === 'number') {
+        res.setHeader('Content-Length', String(result.contentLength));
+      }
+      if (result.etag) {
+        res.setHeader('ETag', result.etag);
+      }
+
+      const body = result.stream as {
+        pipe?: (dest: Response) => void;
+        on?: (event: string, listener: (err: unknown) => void) => void;
+        transformToByteArray?: () => Promise<Uint8Array>;
+      };
+
+      if (Buffer.isBuffer(result.stream)) {
+        res.send(result.stream);
+        return;
+      }
+
+      if (typeof body.pipe === 'function') {
+        body.on?.('error', () => {
+          if (!res.headersSent) {
+            res.status(502).json({ error: 'Gagal membaca stream file media.' });
+          } else {
+            res.end();
+          }
+        });
+        body.pipe(res);
+        return;
+      }
+
+      if (typeof body.transformToByteArray === 'function') {
+        const bytes = await body.transformToByteArray();
+        res.send(Buffer.from(bytes));
+        return;
+      }
+
+      res.status(500).json({ error: 'Format stream media tidak didukung.' });
+    } catch {
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Gagal memuat file media.' });
+      }
+    }
+  });
+
   // ── Fonnte WhatsApp Notification Logs ──────────────────────────────────────
   app.get(
     '/api/notifications',
@@ -2449,7 +2719,11 @@ async function startServer(): Promise<void> {
     if (trimmed.length > 1000) return false;
     if (trimmed.startsWith('/')) {
       if (trimmed.startsWith('//') || trimmed.includes('..') || trimmed.includes('\\')) return false;
-      return trimmed.startsWith('/src/assets/') || trimmed.startsWith('/api/media/file/');
+      return (
+        trimmed.startsWith('/src/assets/') ||
+        trimmed.startsWith('/api/media/file/') ||
+        trimmed.startsWith('/api/media/r2/')
+      );
     }
     try {
       const parsed = new URL(trimmed);

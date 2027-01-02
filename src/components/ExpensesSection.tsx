@@ -16,7 +16,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { apiFetch, formatDateShort, formatRupiah, isSafeMediaUrl } from '../lib/api.ts';
+import { apiFetch, formatDateShort, formatRupiah, isSafeMediaUrl, resolveMediaUrl } from '../lib/api.ts';
 import type {
   BusinessLine,
   BusinessLineKey,
@@ -2232,7 +2232,9 @@ export function ExpensesSection({
             </div>
           );
         })()}
-        {previewProofUrl && isSafeMediaUrl(previewProofUrl) && (
+        {previewProofUrl && isSafeMediaUrl(resolveMediaUrl(previewProofUrl)) && (() => {
+          const safePreview = resolveMediaUrl(previewProofUrl);
+          return (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
             role="dialog"
@@ -2250,7 +2252,7 @@ export function ExpensesSection({
                 </h3>
                 <div className="flex items-center gap-2">
                   <a
-                    href={previewProofUrl}
+                    href={safePreview}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 rounded-md border border-[#E6E8EC] px-2.5 py-1 text-xs font-medium text-[#1677FF] hover:bg-[#F0F7FF] dark:border-slate-700 dark:hover:bg-slate-800"
@@ -2269,15 +2271,15 @@ export function ExpensesSection({
                 </div>
               </div>
               <div className="flex-1 overflow-auto bg-[#FAFAFB] p-4 dark:bg-slate-950">
-                {isPdfUrl(previewProofUrl) ? (
+                {isPdfUrl(safePreview) ? (
                   <iframe
-                    src={previewProofUrl}
+                    src={safePreview}
                     title="Pratinjau Dokumen Bukti PDF"
                     className="h-[70vh] w-full rounded-lg border border-[#E6E8EC] bg-white dark:border-slate-800"
                   />
                 ) : (
                   <img
-                    src={previewProofUrl}
+                    src={safePreview}
                     alt="Bukti Pengeluaran"
                     className="mx-auto max-h-[70vh] rounded-lg object-contain"
                   />
@@ -2285,7 +2287,8 @@ export function ExpensesSection({
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
       </div>
     );
   }
@@ -2696,14 +2699,14 @@ export function ExpensesSection({
                             }) || '-'}
                           </td>
                           <td className="px-3 py-2.5 text-center">
-                            {it.proofUrl && isSafeMediaUrl(it.proofUrl) ? (
+                            {it.proofUrl && isSafeMediaUrl(resolveMediaUrl(it.proofUrl)) ? (
                               <a
-                                href={it.proofUrl}
+                                href={resolveMediaUrl(it.proofUrl)}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="inline-flex items-center gap-1 rounded bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-600 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-400"
                               >
-                                {isPdfUrl(it.proofUrl) ? (
+                                {isPdfUrl(resolveMediaUrl(it.proofUrl)) ? (
                                   <FileText className="h-3 w-3" />
                                 ) : (
                                   <Eye className="h-3 w-3" />

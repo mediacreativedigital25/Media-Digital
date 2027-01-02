@@ -22,6 +22,7 @@ import type {
   InvoicePaymentRecord,
   MediaAsset,
   NotificationLog,
+  OrderLineItem,
   OrderRecord,
   OrderStatus,
   PaymentSchemeType,
@@ -40,12 +41,19 @@ import type {
   UserDiscountRule,
   UserMarketDiscountMap,
   UserRole,
+  VoucherDiscountType,
+  VoucherRecord,
 } from '../src/types/domain.ts';
 import { calculateUserDiscountForLines } from '../src/lib/discount.ts';
+import {
+  evaluateVoucherDiscount,
+  normalizeVoucherCode,
+} from '../src/lib/voucher.ts';
 import { hashPassword, verifyPassword } from './auth.ts';
 import {
   isRequireSupabase,
   isSupabaseConfigured,
+  normalizeStorageUrl,
   UPLOADS_DIR,
 } from './integrations.ts';
 import {
@@ -854,6 +862,7 @@ function buildInitialState(): StoreState {
     salesTargets: [],
     media,
     notifications,
+    vouchers: [],
     invoiceCounter: 1,
     soCounter: 1,
     salesInvoiceCounter: 1,
@@ -998,6 +1007,10 @@ class StoreRepository {
       next.salesTargets = [];
       patched = true;
     }
+    if (!Array.isArray(next.vouchers)) {
+      next.vouchers = [];
+      patched = true;
+    }
     for (const acc of next.cashBankAccounts || []) {
       if (typeof acc.balance !== 'number') {
         acc.balance =
@@ -1008,7 +1021,66 @@ class StoreRepository {
               : 15000000;
         patched = true;
       }
+      if (acc.qrisImageUrl) {
+        const normalized = normalizeStorageUrl(acc.qrisImageUrl);
+        if (normalized !== acc.qrisImageUrl) {
+          acc.qrisImageUrl = normalized;
+          patched = true;
+        }
+      }
     }
+
+    const fixUrl = (raw?: string): string | undefined => {
+      if (!raw) return raw;
+      const normalized = normalizeStorageUrl(raw);
+      if (normalized && normalized !== raw) {
+        patched = true;
+        return normalized;
+      }
+      return raw;
+    };
+
+    for (const asset of next.media || []) {
+      asset.url = fixUrl(asset.url) || asset.url;
+    }
+    for (const p of next.products || []) {
+      p.thumbnailUrl = fixUrl(p.thumbnailUrl) ?? p.thumbnailUrl;
+      if (Array.isArray(p.galleryUrls)) {
+        p.galleryUrls = p.galleryUrls.map((g) => fixUrl(g) ?? g);
+      }
+    }
+    for (const bl of next.businessLines || []) {
+      bl.logoUrl = fixUrl(bl.logoUrl);
+    }
+    for (const ord of next.orders || []) {
+      ord.paymentProofUrl = fixUrl(ord.paymentProofUrl);
+      ord.paymentQrisUrl = fixUrl(ord.paymentQrisUrl);
+    }
+    for (const pay of next.invoicePayments || []) {
+      pay.proofUrl = fixUrl(pay.proofUrl);
+    }
+    for (const cost of next.costs || []) {
+      cost.proofUrl = fixUrl(cost.proofUrl);
+    }
+    for (const tx of next.expenseTransactions || []) {
+      for (const item of tx.items || []) {
+        item.proofUrl = fixUrl(item.proofUrl);
+      }
+    }
+    if (next.homepageMedia) {
+      next.homepageMedia.heroImageUrl =
+        fixUrl(next.homepageMedia.heroImageUrl) ?? next.homepageMedia.heroImageUrl;
+      next.homepageMedia.queinviteImageUrl =
+        fixUrl(next.homepageMedia.queinviteImageUrl) ?? next.homepageMedia.queinviteImageUrl;
+      next.homepageMedia.guestlyImageUrl =
+        fixUrl(next.homepageMedia.guestlyImageUrl) ?? next.homepageMedia.guestlyImageUrl;
+      next.homepageMedia.webappImageUrl =
+        fixUrl(next.homepageMedia.webappImageUrl) ?? next.homepageMedia.webappImageUrl;
+    }
+    if (next.businessSettings?.logoUrl) {
+      next.businessSettings.logoUrl = fixUrl(next.businessSettings.logoUrl);
+    }
+
     return { state: next, patched };
   }
 
@@ -2730,29 +2802,106 @@ class StoreRepository {
     await this.persist();
   }
 
+  public async hasRegisteredUserEmail(email: string): Promise<boolean> {
+    await this.init();
+    const clean = email.trim().toLowerCase();
+    if (!clean) return false;
+    return this.state.users.some(
+      (u) => u.email.toLowerCase() === clean && Boolean(u.passwordHash),
+    );
+  }
+
   public async createOrder(input: {
-    productId: string;
+    productId?: string;
+    quantity?: number;
+    items?: Array<{ productId: string; quantity: number }>;
     clientName: string;
     clientEmail: string;
     clientPhone: string;
-    quantity: number;
     notes: string;
     partnerCode?: string;
+    voucherCode?: string;
     paymentMethodId?: string;
     actorUser?: PublicUser;
   }): Promise<OrderRecord> {
     await this.init();
-    const product = this.state.products.find((p) => p.id === input.productId && p.isActive);
-    if (!product) throw new Error('Produk yang dipilih tidak tersedia.');
 
-    const bl = this.state.businessLines.find((b) => b.id === product.businessLineId)!;
-    const qty = Math.max(1, Math.min(100, Math.round(input.quantity || 1)));
-    if (product.trackStock) {
-      const available = Math.max(0, product.stock ?? 0);
-      if (available < qty) {
-        throw new Error(`Stok produk "${product.name}" tidak mencukupi (tersisa ${available}).`);
+    const rawItems =
+      Array.isArray(input.items) && input.items.length > 0
+        ? input.items
+        : input.productId
+          ? [{ productId: input.productId, quantity: input.quantity ?? 1 }]
+          : [];
+    if (rawItems.length === 0) {
+      throw new Error('Pilih minimal satu produk untuk dipesan.');
+    }
+
+    // Merge duplicate productIds cleanly
+    const mergedMap = new Map<string, number>();
+    for (const raw of rawItems) {
+      const pid = String(raw.productId || '').trim();
+      if (!pid) continue;
+      const qty = Math.max(1, Math.min(100, Math.round(Number(raw.quantity) || 1)));
+      mergedMap.set(pid, Math.min(100, (mergedMap.get(pid) ?? 0) + qty));
+    }
+    if (mergedMap.size === 0) {
+      throw new Error('Produk yang dipilih tidak valid.');
+    }
+
+    const resolvedItems: Array<{
+      product: Product;
+      bl: BusinessLine;
+      qty: number;
+      subtotal: number;
+      cost: number;
+    }> = [];
+
+    for (const [pid, qty] of mergedMap.entries()) {
+      const product = this.state.products.find((p) => p.id === pid && p.isActive);
+      if (!product) throw new Error('Salah satu produk yang dipilih tidak tersedia.');
+      const bl = this.state.businessLines.find((b) => b.id === product.businessLineId);
+      if (!bl) throw new Error(`Lini bisnis untuk "${product.name}" tidak ditemukan.`);
+      if (product.trackStock) {
+        const available = Math.max(0, product.stock ?? 0);
+        if (available < qty) {
+          throw new Error(`Stok produk "${product.name}" tidak mencukupi (tersisa ${available}).`);
+        }
       }
-      product.stock = available - qty;
+      resolvedItems.push({
+        product,
+        bl,
+        qty,
+        subtotal: product.price * qty,
+        cost: product.baseCost * qty,
+      });
+    }
+
+    // Validate voucher BEFORE mutating product stock or counters
+    let appliedVoucher: VoucherRecord | undefined;
+    let discountAmount = 0;
+    const cleanVoucherCode = input.voucherCode ? normalizeVoucherCode(input.voucherCode) : '';
+    if (cleanVoucherCode) {
+      const candidate = (this.state.vouchers || []).find(
+        (v) => v.code.toUpperCase() === cleanVoucherCode,
+      );
+      const evalResult = evaluateVoucherDiscount(
+        candidate,
+        resolvedItems.map((it) => ({
+          businessLineKey: it.bl.key,
+          subtotal: it.subtotal,
+        })),
+      );
+      if (!evalResult.valid) {
+        throw new Error(evalResult.error);
+      }
+      appliedVoucher = evalResult.voucher;
+      discountAmount = evalResult.discountAmount;
+    }
+
+    for (const entry of resolvedItems) {
+      if (entry.product.trackStock) {
+        entry.product.stock = Math.max(0, (entry.product.stock ?? 0) - entry.qty);
+      }
     }
 
     let partner: StoredUser | undefined;
@@ -2765,19 +2914,33 @@ class StoreRepository {
       partner = this.state.users.find((u) => u.id === input.actorUser!.id);
     }
 
-    const totalAmount = product.price * qty;
-    const estimatedCost = product.baseCost * qty;
-    const commissionPct = partner
-      ? partner.commissionRatePct ?? product.partnerCommissionPct
+    const grossSubtotal = resolvedItems.reduce((sum, it) => sum + it.subtotal, 0);
+    const totalAmount = Math.max(0, grossSubtotal - discountAmount);
+    const estimatedCost = resolvedItems.reduce((sum, it) => sum + it.cost, 0);
+    const totalQty = resolvedItems.reduce((sum, it) => sum + it.qty, 0);
+    const rawCommission = partner
+      ? resolvedItems.reduce((sum, it) => {
+          const pct = partner!.commissionRatePct ?? it.product.partnerCommissionPct;
+          return sum + Math.round((it.subtotal * pct) / 100);
+        }, 0)
       : 0;
-    const commissionAmount = partner ? Math.round((totalAmount * commissionPct) / 100) : 0;
+    const commissionAmount =
+      rawCommission > 0 && grossSubtotal > 0
+        ? Math.round((rawCommission * totalAmount) / grossSubtotal)
+        : 0;
 
     const now = new Date();
+    if (appliedVoucher) {
+      appliedVoucher.usedCount = Math.max(0, appliedVoucher.usedCount || 0) + 1;
+      appliedVoucher.updatedAt = now.toISOString();
+    }
+
+    const first = resolvedItems[0];
     const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
     const seq = String(this.state.invoiceCounter).padStart(3, '0');
     this.state.invoiceCounter += 1;
 
-    const invoiceNumber = `${bl.invoicePrefix}-${ym}-${seq}`;
+    const invoiceNumber = `${first.bl.invoicePrefix}-${ym}-${seq}`;
     const matchingClient = this.state.users.find(
       (u) => u.email.toLowerCase() === input.clientEmail.trim().toLowerCase(),
     );
@@ -2794,14 +2957,32 @@ class StoreRepository {
         : `${chosenMethod.bankName} (${chosenMethod.accountHolder})`
       : undefined;
 
+    const orderItems: OrderLineItem[] = resolvedItems.map((it) => ({
+      productId: it.product.id,
+      productName: it.product.name,
+      businessLineId: it.bl.id,
+      businessLineKey: it.bl.key,
+      businessLineName: it.bl.name,
+      qty: it.qty,
+      unitPrice: it.product.price,
+      subtotal: it.subtotal,
+      baseCost: it.product.baseCost,
+    }));
+
+    const productSummaryName =
+      orderItems.length > 1
+        ? `${first.product.name} (+${orderItems.length - 1} item lainnya)`
+        : first.product.name;
+
     const order: OrderRecord = {
       id: `ord-${crypto.randomUUID().slice(0, 8)}`,
       invoiceNumber,
-      businessLineId: bl.id,
-      businessLineKey: bl.key,
-      businessLineName: bl.name,
-      productId: product.id,
-      productName: product.name,
+      businessLineId: first.bl.id,
+      businessLineKey: first.bl.key,
+      businessLineName: first.bl.name,
+      productId: first.product.id,
+      productName: productSummaryName,
+      items: orderItems,
       clientName: input.clientName.trim(),
       clientEmail: input.clientEmail.trim().toLowerCase(),
       clientPhone: input.clientPhone.trim(),
@@ -2810,9 +2991,11 @@ class StoreRepository {
       partnerCode: partner?.partnerCode,
       partnerId: partner?.id,
       partnerName: partner?.name,
-      quantity: qty,
-      unitPrice: product.price,
-      discountAmount: 0,
+      quantity: totalQty,
+      unitPrice: orderItems.length === 1 ? first.product.price : grossSubtotal,
+      discountAmount,
+      voucherCode: appliedVoucher?.code,
+      voucherDiscountAmount: appliedVoucher ? discountAmount : undefined,
       totalAmount,
       estimatedCost,
       commissionAmount,
@@ -2910,9 +3093,12 @@ class StoreRepository {
       // Split per business line when the linked invoice spans multiple business lines
       const hasOrderCost = this.state.costs.some((c) => c.orderId === order.id);
       if (!hasOrderCost && order.estimatedCost > 0) {
-        const invItems = linkedSalesInvoice?.items ?? [];
+        const invItems =
+          linkedSalesInvoice?.items && linkedSalesInvoice.items.length > 0
+            ? linkedSalesInvoice.items
+            : order.items ?? [];
         const uniqueLines = new Set(invItems.map((it) => it.businessLineKey));
-        if (linkedSalesInvoice && uniqueLines.size > 1) {
+        if (invItems.length > 0 && uniqueLines.size > 1) {
           const lineGroups = new Map<
             BusinessLineKey,
             { key: BusinessLineKey; name: string; costWeight: number; subWeight: number; names: string[] }
@@ -4253,6 +4439,7 @@ class StoreRepository {
     customerEmail: string;
     customerPhone: string;
     partnerCode?: string;
+    voucherCode?: string;
     items: Array<{ productId: string; qty: number; unitPrice?: number }>;
     discountAmount?: number;
     notes?: string;
@@ -4299,12 +4486,40 @@ class StoreRepository {
       );
     }
 
-    const discountAmount = isPartnerActor
+    let appliedVoucher: VoucherRecord | undefined;
+    let voucherDiscountAmount = 0;
+    const cleanVoucherCode = input.voucherCode ? normalizeVoucherCode(input.voucherCode) : '';
+    if (cleanVoucherCode) {
+      const candidate = (this.state.vouchers || []).find(
+        (v) => v.code.toUpperCase() === cleanVoucherCode,
+      );
+      const evalResult = evaluateVoucherDiscount(
+        candidate,
+        builtItems.map((it) => ({
+          businessLineKey: it.businessLineKey,
+          subtotal: it.subtotal,
+        })),
+      );
+      if (!evalResult.valid) {
+        throw new Error(evalResult.error);
+      }
+      appliedVoucher = evalResult.voucher;
+      voucherDiscountAmount = evalResult.discountAmount;
+    }
+
+    const baseDiscount = isPartnerActor
       ? calculateUserDiscountForLines(partner ?? input.actorUser, builtItems)
-      : Math.max(0, Math.min(subtotalAmount, Math.round(input.discountAmount || 0)));
-    const totalAmount = subtotalAmount - discountAmount;
+      : Math.max(0, Math.round(input.discountAmount || 0));
+    const discountAmount = appliedVoucher
+      ? Math.min(subtotalAmount, baseDiscount > 0 && isPartnerActor ? baseDiscount + voucherDiscountAmount : voucherDiscountAmount || baseDiscount)
+      : Math.min(subtotalAmount, baseDiscount);
+    const totalAmount = Math.max(0, subtotalAmount - discountAmount);
 
     const nowIso = new Date().toISOString();
+    if (appliedVoucher) {
+      appliedVoucher.usedCount = Math.max(0, appliedVoucher.usedCount || 0) + 1;
+      appliedVoucher.updatedAt = nowIso;
+    }
     const todayDate = nowIso.slice(0, 10);
     const effectiveSoDate =
       input.actorUser.role === 'super_admin' ? input.soDate?.trim() || todayDate : todayDate;
@@ -4336,6 +4551,8 @@ class StoreRepository {
       items: builtItems,
       subtotalAmount,
       discountAmount,
+      voucherCode: appliedVoucher?.code,
+      voucherDiscountAmount: appliedVoucher ? voucherDiscountAmount : undefined,
       totalAmount,
       notes: (input.notes || '').trim(),
       status: input.status || 'pending',
@@ -5859,6 +6076,295 @@ class StoreRepository {
 
     await this.persist();
     return this.state.salesTargets;
+  }
+
+  // ── Vouchers (Diskon Promo Penjualan & Checkout) ─────────────────────────
+  public async listVouchers(): Promise<VoucherRecord[]> {
+    await this.init();
+    if (!Array.isArray(this.state.vouchers)) {
+      this.state.vouchers = [];
+    }
+    return [...this.state.vouchers].sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || ''),
+    );
+  }
+
+  public async validateVoucherPublic(input: {
+    code: string;
+    items: Array<{ productId: string; quantity: number; unitPrice?: number }>;
+  }): Promise<{
+    valid: true;
+    code: string;
+    name: string;
+    description: string;
+    discountType: VoucherDiscountType;
+    discountValue: number;
+    maxDiscountAmount?: number;
+    minPurchaseAmount: number;
+    discountAmount: number;
+    subtotalAmount: number;
+    finalAmount: number;
+  }> {
+    await this.init();
+    const cleanCode = normalizeVoucherCode(input.code || '');
+    if (!cleanCode) {
+      throw new Error('Masukkan kode voucher terlebih dahulu.');
+    }
+
+    const voucher = (this.state.vouchers || []).find(
+      (v) => v.code.toUpperCase() === cleanCode,
+    );
+
+    const lines: Array<{ businessLineKey: BusinessLineKey; subtotal: number }> = [];
+    for (const raw of input.items || []) {
+      const pid = String(raw.productId || '').trim();
+      const qty = Math.max(1, Math.min(100, Math.round(Number(raw.quantity) || 1)));
+      const product = this.state.products.find((p) => p.id === pid && p.isActive);
+      if (!product) continue;
+      const unitPrice =
+        typeof raw.unitPrice === 'number' && raw.unitPrice > 0
+          ? Math.round(raw.unitPrice)
+          : product.price;
+      lines.push({
+        businessLineKey: product.businessLineKey,
+        subtotal: unitPrice * qty,
+      });
+    }
+
+    if (lines.length === 0) {
+      throw new Error('Pilih minimal satu produk aktif untuk mengecek voucher.');
+    }
+
+    const result = evaluateVoucherDiscount(voucher, lines);
+    if (!result.valid) {
+      throw new Error(result.error);
+    }
+
+    return {
+      valid: true,
+      code: result.voucher.code,
+      name: result.voucher.name,
+      description: result.voucher.description,
+      discountType: result.voucher.discountType,
+      discountValue: result.voucher.discountValue,
+      maxDiscountAmount: result.voucher.maxDiscountAmount,
+      minPurchaseAmount: result.voucher.minPurchaseAmount,
+      discountAmount: result.discountAmount,
+      subtotalAmount: result.totalSubtotal,
+      finalAmount: result.finalAmount,
+    };
+  }
+
+  public async createVoucher(input: {
+    code: string;
+    name: string;
+    description?: string;
+    discountType: VoucherDiscountType;
+    discountValue: number;
+    maxDiscountAmount?: number;
+    minPurchaseAmount?: number;
+    usageLimit?: number;
+    businessLineKeys?: BusinessLineKey[];
+    startDate?: string;
+    endDate?: string;
+    isActive?: boolean;
+    actorUser: PublicUser;
+  }): Promise<VoucherRecord> {
+    await this.init();
+    if (!Array.isArray(this.state.vouchers)) {
+      this.state.vouchers = [];
+    }
+
+    const cleanCode = normalizeVoucherCode(input.code || '');
+    if (!cleanCode || !/^[A-Z0-9_-]{3,32}$/.test(cleanCode)) {
+      throw new Error('Kode voucher harus 3-32 karakter (huruf, angka, tanda - atau _).');
+    }
+    if (this.state.vouchers.some((v) => v.code.toUpperCase() === cleanCode)) {
+      throw new Error(`Kode voucher "${cleanCode}" sudah terdaftar.`);
+    }
+
+    const cleanName = (input.name || '').trim();
+    if (!cleanName) {
+      throw new Error('Nama voucher wajib diisi.');
+    }
+
+    const discountType: VoucherDiscountType =
+      input.discountType === 'nominal' ? 'nominal' : 'percent';
+    const rawVal = Math.round(Number(input.discountValue) || 0);
+    if (rawVal <= 0) {
+      throw new Error('Nilai diskon voucher harus lebih dari 0.');
+    }
+    if (discountType === 'percent' && rawVal > 100) {
+      throw new Error('Diskon persentase tidak boleh lebih dari 100%.');
+    }
+
+    const maxDiscountAmount =
+      discountType === 'percent' && input.maxDiscountAmount && input.maxDiscountAmount > 0
+        ? Math.round(input.maxDiscountAmount)
+        : undefined;
+    const minPurchaseAmount = Math.max(0, Math.round(Number(input.minPurchaseAmount) || 0));
+    const usageLimit =
+      input.usageLimit && input.usageLimit > 0 ? Math.round(input.usageLimit) : undefined;
+    const startDate = input.startDate?.trim() || undefined;
+    const endDate = input.endDate?.trim() || undefined;
+    if (startDate && endDate && endDate < startDate) {
+      throw new Error('Tanggal berakhir tidak boleh lebih awal dari tanggal mulai.');
+    }
+
+    const validLineKeys = new Set(this.state.businessLines.map((b) => b.key));
+    const businessLineKeys = Array.isArray(input.businessLineKeys)
+      ? Array.from(new Set(input.businessLineKeys.filter((k) => validLineKeys.has(k))))
+      : [];
+
+    const nowIso = new Date().toISOString();
+    const created: VoucherRecord = {
+      id: `vch-${crypto.randomUUID().slice(0, 8)}`,
+      code: cleanCode,
+      name: cleanName,
+      description: (input.description || '').trim(),
+      discountType,
+      discountValue: rawVal,
+      maxDiscountAmount,
+      minPurchaseAmount,
+      usageLimit,
+      usedCount: 0,
+      businessLineKeys: businessLineKeys.length > 0 ? businessLineKeys : undefined,
+      startDate,
+      endDate,
+      isActive: input.isActive ?? true,
+      createdBy: input.actorUser.name,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    this.state.vouchers.unshift(created);
+    await this.persist();
+    return created;
+  }
+
+  public async updateVoucher(
+    id: string,
+    patch: {
+      code?: string;
+      name?: string;
+      description?: string;
+      discountType?: VoucherDiscountType;
+      discountValue?: number;
+      maxDiscountAmount?: number | null;
+      minPurchaseAmount?: number;
+      usageLimit?: number | null;
+      businessLineKeys?: BusinessLineKey[];
+      startDate?: string | null;
+      endDate?: string | null;
+      isActive?: boolean;
+    },
+  ): Promise<VoucherRecord> {
+    await this.init();
+    if (!Array.isArray(this.state.vouchers)) {
+      this.state.vouchers = [];
+    }
+    const voucher = this.state.vouchers.find((v) => v.id === id);
+    if (!voucher) {
+      throw new Error('Voucher tidak ditemukan.');
+    }
+
+    if (patch.code !== undefined) {
+      const cleanCode = normalizeVoucherCode(patch.code);
+      if (!cleanCode || !/^[A-Z0-9_-]{3,32}$/.test(cleanCode)) {
+        throw new Error('Kode voucher harus 3-32 karakter (huruf, angka, tanda - atau _).');
+      }
+      if (this.state.vouchers.some((v) => v.id !== id && v.code.toUpperCase() === cleanCode)) {
+        throw new Error(`Kode voucher "${cleanCode}" sudah dipakai voucher lain.`);
+      }
+      voucher.code = cleanCode;
+    }
+
+    if (patch.name !== undefined) {
+      const cleanName = patch.name.trim();
+      if (!cleanName) throw new Error('Nama voucher wajib diisi.');
+      voucher.name = cleanName;
+    }
+
+    if (patch.description !== undefined) {
+      voucher.description = patch.description.trim();
+    }
+
+    const nextType: VoucherDiscountType =
+      patch.discountType !== undefined
+        ? patch.discountType === 'nominal'
+          ? 'nominal'
+          : 'percent'
+        : voucher.discountType;
+    const nextValue =
+      patch.discountValue !== undefined
+        ? Math.round(Number(patch.discountValue) || 0)
+        : voucher.discountValue;
+
+    if (nextValue <= 0) {
+      throw new Error('Nilai diskon voucher harus lebih dari 0.');
+    }
+    if (nextType === 'percent' && nextValue > 100) {
+      throw new Error('Diskon persentase tidak boleh lebih dari 100%.');
+    }
+    voucher.discountType = nextType;
+    voucher.discountValue = nextValue;
+
+    if (nextType === 'nominal') {
+      voucher.maxDiscountAmount = undefined;
+    } else if (patch.maxDiscountAmount !== undefined) {
+      voucher.maxDiscountAmount =
+        patch.maxDiscountAmount && patch.maxDiscountAmount > 0
+          ? Math.round(patch.maxDiscountAmount)
+          : undefined;
+    }
+
+    if (patch.minPurchaseAmount !== undefined) {
+      voucher.minPurchaseAmount = Math.max(0, Math.round(Number(patch.minPurchaseAmount) || 0));
+    }
+
+    if (patch.usageLimit !== undefined) {
+      voucher.usageLimit =
+        patch.usageLimit && patch.usageLimit > 0 ? Math.round(patch.usageLimit) : undefined;
+    }
+
+    if (patch.businessLineKeys !== undefined) {
+      const validLineKeys = new Set(this.state.businessLines.map((b) => b.key));
+      const cleanLines = Array.from(
+        new Set(patch.businessLineKeys.filter((k) => validLineKeys.has(k))),
+      );
+      voucher.businessLineKeys = cleanLines.length > 0 ? cleanLines : undefined;
+    }
+
+    if (patch.startDate !== undefined) {
+      voucher.startDate = patch.startDate?.trim() || undefined;
+    }
+    if (patch.endDate !== undefined) {
+      voucher.endDate = patch.endDate?.trim() || undefined;
+    }
+    if (voucher.startDate && voucher.endDate && voucher.endDate < voucher.startDate) {
+      throw new Error('Tanggal berakhir tidak boleh lebih awal dari tanggal mulai.');
+    }
+
+    if (patch.isActive !== undefined) {
+      voucher.isActive = Boolean(patch.isActive);
+    }
+
+    voucher.updatedAt = new Date().toISOString();
+    await this.persist();
+    return voucher;
+  }
+
+  public async deleteVoucher(id: string): Promise<void> {
+    await this.init();
+    if (!Array.isArray(this.state.vouchers)) {
+      this.state.vouchers = [];
+    }
+    const existing = this.state.vouchers.find((v) => v.id === id);
+    if (!existing) {
+      throw new Error('Voucher tidak ditemukan.');
+    }
+    this.state.vouchers = this.state.vouchers.filter((v) => v.id !== id);
+    await this.persist();
   }
 }
 

@@ -7,13 +7,15 @@ import {
   Copy,
   ExternalLink,
   FileText,
-  Image as ImageIcon,
+  KeyRound,
   Loader2,
+  LogIn,
   Moon,
   Search,
   Sun,
   Trash2,
   Upload,
+  UserCheck,
   XCircle,
 } from 'lucide-react';
 import {
@@ -22,10 +24,12 @@ import {
   formatDateTime,
   formatRupiah,
   isSafeMediaUrl,
+  resolveMediaUrl,
 } from '../lib/api.ts';
 import type {
   CashBankAccount,
   InvoicePaymentStatus,
+  NotificationLog,
   OrderRecord,
   PaymentSchemeType,
   PaymentStatus,
@@ -33,6 +37,13 @@ import type {
   PublicUser,
 } from '../types/domain.ts';
 import { BankLogoBadge } from './BankLogoBadge.tsx';
+
+export interface InitialOrderContext {
+  order: OrderRecord;
+  notificationLog?: NotificationLog | null;
+  hasAccount?: boolean;
+  verifiedPhone: string;
+}
 
 interface SalesInvoiceSummary {
   invoiceNumber: string;
@@ -67,6 +78,7 @@ interface PublicPaymentHistoryItem {
 
 interface PublicPayPageProps {
   initialInvoiceNumber?: string;
+  initialOrderContext?: InitialOrderContext | null;
   paymentMethods: CashBankAccount[];
   businessSettings?: PublicBusinessSettings | null;
   currentUser: PublicUser | null;
@@ -76,6 +88,7 @@ interface PublicPayPageProps {
   onBackHome: () => void;
   onOpenLogin: () => void;
   onEnterPortal: () => void;
+  onAuthenticated?: (token: string, user: PublicUser) => void;
   onInvoiceChange: (invoiceNumber?: string) => void;
 }
 
@@ -97,6 +110,7 @@ const PAY_HISTORY_META: Record<InvoicePaymentStatus, { label: string; colorClass
 
 export function PublicPayPage({
   initialInvoiceNumber,
+  initialOrderContext,
   paymentMethods,
   businessSettings,
   currentUser,
@@ -106,6 +120,7 @@ export function PublicPayPage({
   onBackHome,
   onOpenLogin,
   onEnterPortal,
+  onAuthenticated,
   onInvoiceChange,
 }: PublicPayPageProps) {
   const brandName = businessSettings?.businessName || 'Media Creative Digital';
@@ -114,18 +129,39 @@ export function PublicPayPage({
       ? businessSettings.logoUrl
       : '';
   const [invoiceInput, setInvoiceInput] = useState(initialInvoiceNumber ?? '');
-  const [phoneInput, setPhoneInput] = useState('');
+  const [phoneInput, setPhoneInput] = useState(initialOrderContext?.verifiedPhone ?? '');
   const [loadingLookup, setLoadingLookup] = useState(false);
   const [lookupError, setLookupError] = useState('');
 
-  const [order, setOrder] = useState<OrderRecord | null>(null);
+  const [order, setOrder] = useState<OrderRecord | null>(initialOrderContext?.order ?? null);
   const [summary, setSummary] = useState<SalesInvoiceSummary | null>(null);
   const [history, setHistory] = useState<PublicPaymentHistoryItem[]>([]);
+  const [hasAccount, setHasAccount] = useState<boolean>(
+    Boolean(initialOrderContext?.hasAccount),
+  );
+  const [waLog, setWaLog] = useState<NotificationLog | null>(
+    initialOrderContext?.notificationLog ?? null,
+  );
+
+  // Opsi 1 post-invoice account activation / quick login state
+  const [authFormMode, setAuthFormMode] = useState<'register' | 'login'>(
+    initialOrderContext?.hasAccount ? 'login' : 'register',
+  );
+  const [authEmailInput, setAuthEmailInput] = useState(
+    initialOrderContext?.order.clientEmail ?? '',
+  );
+  const [authPassword, setAuthPassword] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authError, setAuthError] = useState('');
 
   // Submit proof form state
   const [selectedMethod, setSelectedMethod] = useState('');
   const [paymentType, setPaymentType] = useState<PaymentSchemeType>('lunas');
-  const [amountInput, setAmountInput] = useState('');
+  const [amountInput, setAmountInput] = useState(() =>
+    initialOrderContext?.order && initialOrderContext.order.totalAmount > 0
+      ? String(initialOrderContext.order.totalAmount)
+      : '',
+  );
   const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
   const [proofFile, setProofFile] = useState<File | null>(null);
@@ -183,12 +219,18 @@ export function PublicPayPage({
         order: OrderRecord;
         salesInvoiceSummary?: SalesInvoiceSummary;
         paymentHistory?: PublicPaymentHistoryItem[];
+        hasAccount?: boolean;
       }>(`/api/public/invoices/${encodeURIComponent(cleanInv)}${qs}`, {
         token: authToken ?? undefined,
       });
       setOrder(res.order);
       setSummary(res.salesInvoiceSummary ?? null);
       setHistory(Array.isArray(res.paymentHistory) ? res.paymentHistory : []);
+      const accountExists = Boolean(res.hasAccount);
+      setHasAccount(accountExists);
+      setAuthFormMode(accountExists ? 'login' : 'register');
+      setAuthEmailInput(res.order.clientEmail);
+      setAuthError('');
 
       if (!phone.trim() && res.order.clientPhone) {
         setPhoneInput(res.order.clientPhone);
@@ -222,6 +264,29 @@ export function PublicPayPage({
     const inv = initialInvoiceNumber?.trim();
     if (!inv) return;
     setInvoiceInput(inv);
+
+    if (
+      initialOrderContext &&
+      initialOrderContext.order.invoiceNumber.toUpperCase() === inv.toUpperCase()
+    ) {
+      setOrder(initialOrderContext.order);
+      setPhoneInput(initialOrderContext.verifiedPhone);
+      setWaLog(initialOrderContext.notificationLog ?? null);
+      const accountExists = Boolean(initialOrderContext.hasAccount);
+      setHasAccount(accountExists);
+      setAuthFormMode(accountExists ? 'login' : 'register');
+      setAuthEmailInput(initialOrderContext.order.clientEmail);
+      if (initialOrderContext.order.paymentMethodName) {
+        setSelectedMethod(initialOrderContext.order.paymentMethodName);
+      }
+      if (initialOrderContext.order.totalAmount > 0) {
+        setAmountInput(String(initialOrderContext.order.totalAmount));
+      }
+      setLookupError('');
+      void runLookup(inv, initialOrderContext.verifiedPhone, true);
+      return;
+    }
+
     const effectivePhone = phoneInput.trim() || currentUser?.phone || '';
     if (authToken) {
       void runLookup(inv, effectivePhone, true);
@@ -231,13 +296,55 @@ export function PublicPayPage({
       setLookupError('Silakan masukkan nomor WhatsApp pemesan di bawah untuk membuka rincian tagihan.');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialInvoiceNumber, authToken]);
+  }, [initialInvoiceNumber, initialOrderContext, authToken]);
 
   async function handleLookupSubmit(e: FormEvent) {
     e.preventDefault();
     setSubmitSuccess('');
     setSubmitError('');
+    setWaLog(null);
     await runLookup(invoiceInput, phoneInput, false);
+  }
+
+  async function handlePostInvoiceAuth(e: FormEvent) {
+    e.preventDefault();
+    if (!order) return;
+    setAuthError('');
+    if (authPassword.length < 6) {
+      setAuthError('Password minimal 6 karakter.');
+      return;
+    }
+    setAuthSubmitting(true);
+    try {
+      if (authFormMode === 'register') {
+        const res = await apiFetch<{ token: string; user: PublicUser }>('/api/auth/register', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: order.clientName,
+            email: order.clientEmail,
+            phone: order.clientPhone,
+            password: authPassword,
+          }),
+        });
+        setAuthPassword('');
+        setHasAccount(true);
+        onAuthenticated?.(res.token, res.user);
+      } else {
+        const res = await apiFetch<{ token: string; user: PublicUser }>('/api/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({
+            email: authEmailInput.trim() || order.clientEmail,
+            password: authPassword,
+          }),
+        });
+        setAuthPassword('');
+        onAuthenticated?.(res.token, res.user);
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Gagal memproses autentikasi akun.');
+    } finally {
+      setAuthSubmitting(false);
+    }
   }
 
   async function handleSubmitProof(e: FormEvent) {
@@ -509,14 +616,21 @@ export function PublicPayPage({
                     <tbody className="divide-y divide-[#E6E8EC] dark:divide-slate-800">
                       {(summary?.items && summary.items.length > 0
                         ? summary.items
-                        : [
-                            {
-                              productName: order.productName,
-                              qty: order.quantity,
-                              unitPrice: order.unitPrice,
-                              subtotal: order.unitPrice * order.quantity,
-                            },
-                          ]
+                        : order.items && order.items.length > 0
+                          ? order.items.map((it) => ({
+                              productName: it.productName,
+                              qty: it.qty,
+                              unitPrice: it.unitPrice,
+                              subtotal: it.subtotal,
+                            }))
+                          : [
+                              {
+                                productName: order.productName,
+                                qty: order.quantity,
+                                unitPrice: order.unitPrice,
+                                subtotal: order.unitPrice * order.quantity,
+                              },
+                            ]
                       ).map((it, idx) => (
                         <tr key={`${it.productName}-${idx}`}>
                           <td className="px-3.5 py-2.5 font-medium">{it.productName}</td>
@@ -538,7 +652,9 @@ export function PublicPayPage({
                 <div className="mt-4 space-y-1.5 border-t border-[#E6E8EC] pt-4 text-xs dark:border-slate-800">
                   {order.discountAmount > 0 && (
                     <div className="flex items-center justify-between text-slate-500">
-                      <span>Diskon</span>
+                      <span>
+                        {order.voucherCode ? `Diskon Voucher (${order.voucherCode})` : 'Diskon'}
+                      </span>
                       <span className="font-mono-tabular text-[#52C41A]">
                         − {formatRupiah(order.discountAmount)}
                       </span>
@@ -612,9 +728,9 @@ export function PublicPayPage({
                             <div className="font-mono-tabular font-bold">
                               {formatRupiah(item.amount)}
                             </div>
-                            {item.proofUrl && isSafeMediaUrl(item.proofUrl) && (
+                            {item.proofUrl && isSafeMediaUrl(resolveMediaUrl(item.proofUrl)) && (
                               <a
-                                href={item.proofUrl}
+                                href={resolveMediaUrl(item.proofUrl)}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#1677FF] hover:underline"
@@ -628,6 +744,177 @@ export function PublicPayPage({
                       );
                     })}
                   </div>
+                )}
+              </section>
+
+              {waLog && (
+                <section className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+                  <div className="font-semibold">
+                    Invoice diterbitkan &amp; dikirim via WhatsApp (
+                    {waLog.deliveryMode === 'fonnte_live' ? 'Terkirim' : 'Simulasi Preview'})
+                  </div>
+                  <p className="mt-0.5 text-[11px] opacity-90">
+                    Tujuan +{waLog.recipientPhone} — {waLog.providerResponse}
+                  </p>
+                </section>
+              )}
+
+              {/* Opsi 1: Post-Invoice Portal Account Activation / Login */}
+              <section className="rounded-lg border border-[#DCE8FA] bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
+                {currentUser ? (
+                  <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                    <div className="flex items-start gap-3">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#EEF5FF] text-[#1677FF] dark:bg-blue-950/50 dark:text-[#60A5FA]">
+                        <UserCheck className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <h2 className="font-display text-sm font-semibold text-[#1D2129] dark:text-white">
+                          Terhubung ke Portal Pelanggan
+                        </h2>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                          Masuk sebagai <strong>{currentUser.name}</strong> ({currentUser.email}). Pantau status pesanan &amp; seluruh tagihan Anda di dashboard.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onEnterPortal}
+                      className="inline-flex shrink-0 items-center justify-center rounded-lg bg-[#1677FF] px-4 py-2 text-xs font-semibold text-white whitespace-nowrap transition-colors hover:bg-[#0958D9]"
+                    >
+                      Buka Portal Pelanggan
+                    </button>
+                  </div>
+                ) : authFormMode === 'register' && !hasAccount ? (
+                  <form onSubmit={handlePostInvoiceAuth} className="space-y-3">
+                    <div className="flex items-start gap-3">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#EEF5FF] text-[#1677FF] dark:bg-blue-950/50 dark:text-[#60A5FA]">
+                        <KeyRound className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <h2 className="font-display text-sm font-semibold text-[#1D2129] dark:text-white">
+                          Simpan &amp; Pantau Pesanan di Portal Pelanggan
+                        </h2>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                          Buat password untuk akun <span className="font-medium text-[#1D2129] dark:text-slate-200">{order.clientEmail}</span> agar langsung bisa melacak progres pengerjaan dan riwayat invoice.
+                        </p>
+                      </div>
+                    </div>
+
+                    {authError && (
+                      <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+                        {authError}
+                      </div>
+                    )}
+
+                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                      <input
+                        type="password"
+                        required
+                        minLength={6}
+                        value={authPassword}
+                        onChange={(e) => setAuthPassword(e.target.value)}
+                        placeholder="Buat password (min. 6 karakter)"
+                        className="flex-1 rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs focus:border-[#1677FF] focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                      />
+                      <button
+                        type="submit"
+                        disabled={authSubmitting}
+                        className="inline-flex min-h-[36px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[#1677FF] px-4 py-2 text-xs font-semibold text-white whitespace-nowrap transition-colors hover:bg-[#0958D9] disabled:opacity-60"
+                      >
+                        {authSubmitting ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <KeyRound className="h-3.5 w-3.5" />
+                        )}
+                        <span>Buat Akun &amp; Login</span>
+                      </button>
+                    </div>
+
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Sudah punya akun sebelumnya?{' '}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthFormMode('login');
+                          setAuthError('');
+                        }}
+                        className="font-semibold text-[#1677FF] hover:underline"
+                      >
+                        Login di sini
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <form onSubmit={handlePostInvoiceAuth} className="space-y-3">
+                    <div className="flex items-start gap-3">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#EEF5FF] text-[#1677FF] dark:bg-blue-950/50 dark:text-[#60A5FA]">
+                        <LogIn className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <h2 className="font-display text-sm font-semibold text-[#1D2129] dark:text-white">
+                          Login ke Portal Pelanggan
+                        </h2>
+                        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                          {hasAccount
+                            ? `Email ${order.clientEmail} sudah terdaftar. Login untuk melihat seluruh riwayat pesanan Anda.`
+                            : 'Masuk ke akun Anda untuk mengelola pesanan dan tagihan di dashboard.'}
+                        </p>
+                      </div>
+                    </div>
+
+                    {authError && (
+                      <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+                        {authError}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+                      <input
+                        type="email"
+                        required
+                        value={authEmailInput}
+                        onChange={(e) => setAuthEmailInput(e.target.value)}
+                        placeholder="Email akun"
+                        className="rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs focus:border-[#1677FF] focus:outline-none sm:col-span-5 dark:border-slate-700 dark:bg-slate-800"
+                      />
+                      <input
+                        type="password"
+                        required
+                        value={authPassword}
+                        onChange={(e) => setAuthPassword(e.target.value)}
+                        placeholder="Password"
+                        className="rounded-lg border border-[#E6E8EC] bg-white px-3 py-2 text-xs focus:border-[#1677FF] focus:outline-none sm:col-span-4 dark:border-slate-700 dark:bg-slate-800"
+                      />
+                      <button
+                        type="submit"
+                        disabled={authSubmitting}
+                        className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg bg-[#1677FF] px-4 py-2 text-xs font-semibold text-white whitespace-nowrap transition-colors hover:bg-[#0958D9] disabled:opacity-60 sm:col-span-3"
+                      >
+                        {authSubmitting ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <LogIn className="h-3.5 w-3.5" />
+                        )}
+                        <span>Login</span>
+                      </button>
+                    </div>
+
+                    {!hasAccount && (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Belum punya akun?{' '}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAuthFormMode('register');
+                            setAuthError('');
+                          }}
+                          className="font-semibold text-[#1677FF] hover:underline"
+                        >
+                          Buat password baru
+                        </button>
+                      </div>
+                    )}
+                  </form>
                 )}
               </section>
             </div>
@@ -677,13 +964,18 @@ export function PublicPayPage({
                             </button>
                           )}
                         </div>
-                        {m.qrisImageUrl && isSafeMediaUrl(m.qrisImageUrl) && (
-                          <img
-                            src={m.qrisImageUrl}
-                            alt={`QRIS ${m.name}`}
-                            className="mt-3 max-h-56 w-auto rounded-lg border border-[#E6E8EC] object-contain dark:border-slate-700"
-                          />
-                        )}
+                        {(() => {
+                          const qrisUrl = resolveMediaUrl(m.qrisImageUrl);
+                          if (!qrisUrl || !isSafeMediaUrl(qrisUrl)) return null;
+                          return (
+                            <img
+                              src={qrisUrl}
+                              alt={`QRIS ${m.name}`}
+                              referrerPolicy="no-referrer"
+                              className="mt-3 max-h-56 w-auto rounded-lg border border-[#E6E8EC] bg-white object-contain p-1 dark:border-slate-700"
+                            />
+                          );
+                        })()}
                       </div>
                     ))}
                   </div>

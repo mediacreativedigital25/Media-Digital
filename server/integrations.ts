@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { createClient } from '@supabase/supabase-js';
 import sharp from 'sharp';
 
@@ -277,9 +277,10 @@ export async function uploadRawBufferToCloud(params: {
       }),
     );
 
-    const url = publicBase
+    const hasCdn = Boolean(publicBase && !publicBase.includes('r2.cloudflarestorage.com'));
+    const url = hasCdn
       ? `${publicBase}/${params.objectKey}`
-      : `${endpoint}/${bucket}/${params.objectKey}`;
+      : `/api/media/r2/${params.objectKey}`;
 
     return {
       fileName: params.fileName,
@@ -479,3 +480,64 @@ export async function dispatchFonnteWhatsApp(params: {
     };
   }
 }
+
+export function normalizeStorageUrl(url?: string): string {
+  if (!url) return '';
+  const trimmed = url.trim();
+  const pathStyleMatch = trimmed.match(
+    /^https?:\/\/[a-f0-9]{32}\.r2\.cloudflarestorage\.com\/[^/]+\/(.+)$/i,
+  );
+  const virtualStyleMatch = trimmed.match(
+    /^https?:\/\/[^/]+\.[a-f0-9]{32}\.r2\.cloudflarestorage\.com\/(.+)$/i,
+  );
+  const objectKey = pathStyleMatch?.[1] || virtualStyleMatch?.[1];
+  if (objectKey) {
+    const publicBase = sanitizePublicBaseUrl(process.env.R2_PUBLIC_URL);
+    if (publicBase && !publicBase.includes('r2.cloudflarestorage.com')) {
+      return `${publicBase}/${objectKey}`;
+    }
+    return `/api/media/r2/${objectKey}`;
+  }
+  return trimmed;
+}
+
+export async function getR2ObjectStream(objectKey: string): Promise<{
+  stream: NodeJS.ReadableStream | ReadableStream<Uint8Array> | Buffer;
+  contentType?: string;
+  contentLength?: number;
+  etag?: string;
+} | null> {
+  if (!isR2Configured()) return null;
+
+  const endpoint = sanitizeEndpointUrl(process.env.R2_ENDPOINT)!;
+  const bucket = process.env.R2_BUCKET!.trim().replace(/^['"]+|['"]+$/g, '');
+  const accessKeyId = process.env.R2_ACCESS_KEY_ID!.trim().replace(/^['"]+|['"]+$/g, '');
+  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY!.trim().replace(/^['"]+|['"]+$/g, '');
+
+  const s3 = new S3Client({
+    region: 'auto',
+    endpoint,
+    credentials: { accessKeyId, secretAccessKey },
+    forcePathStyle: true,
+  });
+
+  try {
+    const response = await s3.send(
+      new GetObjectCommand({
+        Bucket: bucket,
+        Key: objectKey,
+      }),
+    );
+
+    return {
+      stream: response.Body as any,
+      contentType: response.ContentType,
+      contentLength: response.ContentLength,
+      etag: response.ETag,
+    };
+  } catch (err) {
+    console.error('[R2 GetObject Error]:', err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+

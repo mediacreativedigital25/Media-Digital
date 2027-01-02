@@ -157,6 +157,18 @@ export interface PublicUser {
   createdAt: string;
 }
 
+export interface OrderLineItem {
+  productId: string;
+  productName: string;
+  businessLineId: string;
+  businessLineKey: BusinessLineKey;
+  businessLineName: string;
+  qty: number;
+  unitPrice: number;
+  subtotal: number;
+  baseCost?: number;
+}
+
 export interface OrderRecord {
   id: string;
   invoiceNumber: string;
@@ -165,6 +177,7 @@ export interface OrderRecord {
   businessLineName: string;
   productId: string;
   productName: string;
+  items?: OrderLineItem[];
   clientName: string;
   clientEmail: string;
   clientPhone: string;
@@ -175,6 +188,8 @@ export interface OrderRecord {
   quantity: number;
   unitPrice: number;
   discountAmount: number;
+  voucherCode?: string;
+  voucherDiscountAmount?: number;
   totalAmount: number;
   estimatedCost: number;
   commissionAmount: number;
@@ -370,6 +385,8 @@ export interface SalesOrder {
   items: SalesOrderItem[];
   subtotalAmount: number;
   discountAmount: number;
+  voucherCode?: string;
+  voucherDiscountAmount?: number;
   totalAmount: number;
   notes: string;
   status: SalesOrderStatus;
@@ -509,6 +526,29 @@ export type PublicBusinessSettings = Omit<
   | 'waInvoiceTemplate'
   | 'waPaymentApprovedTemplate'
 >;
+
+export type VoucherDiscountType = 'percent' | 'nominal';
+
+export interface VoucherRecord {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  discountType: VoucherDiscountType;
+  discountValue: number;
+  maxDiscountAmount?: number;
+  minPurchaseAmount: number;
+  usageLimit?: number;
+  usedCount: number;
+  businessLineKeys?: BusinessLineKey[];
+  startDate?: string;
+  endDate?: string;
+  isActive: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 
 
 

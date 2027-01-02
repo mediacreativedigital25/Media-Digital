@@ -7,10 +7,12 @@ import {
   Pencil,
   Plus,
   Search,
+  Ticket,
   Trash2,
   X,
 } from 'lucide-react';
 import { apiFetch, formatDateShort, formatRupiah } from '../lib/api.ts';
+import { normalizeVoucherCode } from '../lib/voucher.ts';
 import {
   calculateUserDiscountForLines,
   formatDiscountRule,
@@ -140,6 +142,14 @@ export function SalesOrderCrud({
   const [status, setStatus] = useState<SalesOrderStatus>('confirmed');
   const [discountAmount, setDiscountAmount] = useState(0);
   const [notes, setNotes] = useState('');
+  const [voucherCodeInput, setVoucherCodeInput] = useState('');
+  const [appliedSoVoucher, setAppliedSoVoucher] = useState<{
+    code: string;
+    name: string;
+    discountAmount: number;
+  } | null>(null);
+  const [voucherBusy, setVoucherBusy] = useState(false);
+  const [voucherError, setVoucherError] = useState('');
   const [items, setItems] = useState<DraftItemRow[]>([]);
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -255,6 +265,9 @@ export function SalesOrderCrud({
     setStatus('pending');
     setDiscountAmount(0);
     setNotes('');
+    setVoucherCodeInput('');
+    setAppliedSoVoucher(null);
+    setVoucherError('');
     setItems([]);
     setStagingProductId('');
     setStagingQty(1);
@@ -277,6 +290,17 @@ export function SalesOrderCrud({
     setStatus(so.status);
     setDiscountAmount(so.discountAmount);
     setNotes(so.notes);
+    setVoucherCodeInput(so.voucherCode || '');
+    setAppliedSoVoucher(
+      so.voucherCode
+        ? {
+            code: so.voucherCode,
+            name: `Voucher ${so.voucherCode}`,
+            discountAmount: so.voucherDiscountAmount ?? 0,
+          }
+        : null,
+    );
+    setVoucherError('');
     setItems(
       so.items.map((it, idx) => ({
         rowKey: `row-${so.id}-${idx}`,
@@ -505,6 +529,7 @@ export function SalesOrderCrud({
         customerPhone,
         partnerCode:
           currentUser.role === 'partner' ? currentUser.partnerCode : partnerCode || undefined,
+        voucherCode: !editingSo && appliedSoVoucher ? appliedSoVoucher.code : undefined,
         items: items.map((it) => ({
           productId: it.productId,
           qty: Math.max(1, Math.round(it.qty)),
@@ -1052,9 +1077,112 @@ export function SalesOrderCrud({
                       Diskon (Rp) {selectedCustomer ? '' : '(Pilih Pelanggan)'}
                     </span>
                     <span className="font-mono-tabular font-medium text-[#1677FF]">
-                      {formatRupiah(discountAmount)}
+                      {formatRupiah(
+                        appliedSoVoucher && !editingSo
+                          ? Math.min(
+                              draftSubtotal,
+                              currentUser.role === 'partner'
+                                ? discountAmount + appliedSoVoucher.discountAmount
+                                : appliedSoVoucher.discountAmount || discountAmount,
+                            )
+                          : discountAmount,
+                      )}
                     </span>
                   </div>
+
+                  {!editingSo && (
+                    <div className="border-t border-[#E6E8EC] pt-3 dark:border-slate-800">
+                      <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        <Ticket className="h-3.5 w-3.5 text-[#1677FF]" />
+                        <span>Kode Voucher (Opsional)</span>
+                      </label>
+                      {appliedSoVoucher ? (
+                        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 dark:border-emerald-900/50 dark:bg-emerald-950/30">
+                          <div className="min-w-0">
+                            <div className="font-mono-tabular font-bold text-emerald-700 dark:text-emerald-300">
+                              {appliedSoVoucher.code}
+                            </div>
+                            <div className="truncate text-[11px] text-emerald-600 dark:text-emerald-400">
+                              Potongan {formatRupiah(appliedSoVoucher.discountAmount)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAppliedSoVoucher(null);
+                              setVoucherCodeInput('');
+                              setVoucherError('');
+                            }}
+                            aria-label="Hapus voucher SO"
+                            className="rounded p-1 text-emerald-700 hover:bg-emerald-100 dark:text-emerald-300"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="mt-1.5 flex gap-1.5">
+                          <input
+                            type="text"
+                            value={voucherCodeInput}
+                            onChange={(e) => {
+                              setVoucherCodeInput(e.target.value.toUpperCase());
+                              if (voucherError) setVoucherError('');
+                            }}
+                            placeholder="HEMAT20"
+                            className="font-mono-tabular min-w-0 flex-1 rounded-lg border border-[#E6E8EC] bg-white px-2.5 py-1.5 text-xs uppercase focus:border-[#1677FF] focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                          />
+                          <button
+                            type="button"
+                            disabled={voucherBusy || !voucherCodeInput.trim() || items.length === 0}
+                            onClick={async () => {
+                              const cleanCode = normalizeVoucherCode(voucherCodeInput);
+                              if (!cleanCode) return;
+                              setVoucherError('');
+                              setVoucherBusy(true);
+                              try {
+                                const res = await apiFetch<{
+                                  valid: true;
+                                  code: string;
+                                  name: string;
+                                  discountAmount: number;
+                                }>('/api/sales-orders/validate-voucher', {
+                                  method: 'POST',
+                                  token: authToken,
+                                  body: JSON.stringify({
+                                    code: cleanCode,
+                                    items: items.map((it) => ({
+                                      productId: it.productId,
+                                      qty: it.qty,
+                                      unitPrice: it.unitPrice,
+                                    })),
+                                  }),
+                                });
+                                setAppliedSoVoucher({
+                                  code: res.code,
+                                  name: res.name,
+                                  discountAmount: res.discountAmount,
+                                });
+                                setVoucherCodeInput(res.code);
+                              } catch (err) {
+                                setAppliedSoVoucher(null);
+                                setVoucherError(
+                                  err instanceof Error ? err.message : 'Kode voucher tidak valid.',
+                                );
+                              } finally {
+                                setVoucherBusy(false);
+                              }
+                            }}
+                            className="shrink-0 rounded-lg border border-[#1677FF] bg-[#EEF5FF] px-3 py-1.5 text-xs font-semibold text-[#1677FF] hover:bg-[#DCE8FA] disabled:opacity-50 dark:border-[#60A5FA] dark:bg-blue-950/40 dark:text-[#60A5FA]"
+                          >
+                            {voucherBusy ? 'Cek...' : 'Terapkan'}
+                          </button>
+                        </div>
+                      )}
+                      {voucherError && (
+                        <p className="mt-1 text-[11px] text-[#FF4D4F]">{voucherError}</p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="border-t border-[#E6E8EC] pt-3 dark:border-slate-800">
@@ -1063,7 +1191,20 @@ export function SalesOrderCrud({
                       Total Nilai SO
                     </span>
                     <span className="font-mono-tabular text-lg font-bold text-[#1677FF]">
-                      {formatRupiah(draftGrandTotal)}
+                      {formatRupiah(
+                        Math.max(
+                          0,
+                          draftSubtotal -
+                            (appliedSoVoucher && !editingSo
+                              ? Math.min(
+                                  draftSubtotal,
+                                  currentUser.role === 'partner'
+                                    ? discountAmount + appliedSoVoucher.discountAmount
+                                    : appliedSoVoucher.discountAmount || discountAmount,
+                                )
+                              : discountAmount),
+                        ),
+                      )}
                     </span>
                   </div>
                 </div>
@@ -1648,7 +1789,9 @@ export function SalesOrderCrud({
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-slate-500">Diskon (Rp)</span>
+                <span className="text-slate-500">
+                  {detailSo.voucherCode ? `Diskon (Voucher ${detailSo.voucherCode})` : 'Diskon (Rp)'}
+                </span>
                 <span className="font-mono-tabular font-medium text-[#1677FF]">
                   {detailSo.discountAmount > 0
                     ? `-${formatRupiah(detailSo.discountAmount)}`

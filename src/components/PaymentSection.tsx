@@ -16,7 +16,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { apiFetch, formatDateShort, formatRupiah, isSafeMediaUrl } from '../lib/api.ts';
+import { apiFetch, formatDateShort, formatRupiah, isSafeMediaUrl, resolveMediaUrl } from '../lib/api.ts';
 import type {
   BusinessLine,
   BusinessLineKey,
@@ -1338,9 +1338,10 @@ export function PaymentSection({
         inv.invoiceNumber.toUpperCase() === detailPayment.invoiceNumber.toUpperCase(),
     );
     const invAmounts = linkedInvoice ? getInvoiceAmounts(linkedInvoice) : null;
+    const resolvedProof = resolveMediaUrl(detailPayment.proofUrl);
     const safeProofUrl =
-      detailPayment.proofUrl && isSafeMediaUrl(detailPayment.proofUrl)
-        ? detailPayment.proofUrl
+      resolvedProof && isSafeMediaUrl(resolvedProof)
+        ? resolvedProof
         : undefined;
     const isPdfProof = safeProofUrl ? /\.pdf($|\?)/i.test(safeProofUrl) : false;
 

@@ -11,7 +11,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { formatDateShort, formatRupiah, isSafeMediaUrl } from '../lib/api.ts';
+import { formatDateShort, formatRupiah, isSafeMediaUrl, resolveMediaUrl } from '../lib/api.ts';
 import type {
   CashBankAccount,
   CostCategory,
@@ -790,10 +790,10 @@ export function CashTransactionsSection({
                     {detailRow.notes}
                   </div>
                 )}
-                {detailRow.proofUrl && isSafeMediaUrl(detailRow.proofUrl) && (
+                {detailRow.proofUrl && isSafeMediaUrl(resolveMediaUrl(detailRow.proofUrl)) && (
                   <div className="mt-3">
                     <a
-                      href={detailRow.proofUrl}
+                      href={resolveMediaUrl(detailRow.proofUrl)}
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-[#1677FF] hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-300"

@@ -38,6 +38,7 @@ import type {
   UserDiscountRule,
   UserMarketDiscountMap,
   UserRole,
+  VoucherRecord,
 } from '../src/types/domain.ts';
 
 export interface StoredUser extends PublicUser {
@@ -62,6 +63,7 @@ export interface StoreState {
   salesTargets: SalesTarget[];
   media: MediaAsset[];
   notifications: NotificationLog[];
+  vouchers?: VoucherRecord[];
   invoiceCounter: number;
   soCounter: number;
   salesInvoiceCounter: number;
@@ -981,6 +983,13 @@ function buildTableSpecs(state: StoreState): TableSpec[] {
       updated_at: new Date().toISOString(),
     });
   }
+  if (Array.isArray(state.vouchers)) {
+    settingsRows.push({
+      key: 'vouchers',
+      value: state.vouchers,
+      updated_at: new Date().toISOString(),
+    });
+  }
   if (state.homepageMedia) {
     settingsRows.push({
       key: 'homepage_media',
@@ -1227,12 +1236,16 @@ export async function loadStateFromSupabaseTables(
       | undefined;
     const rawExpenseCategories = settingsMap.get('expense_categories');
     const rawExpenseActivities = settingsMap.get('expense_activities');
+    const rawVouchers = settingsMap.get('vouchers');
     const expenseCategories = Array.isArray(rawExpenseCategories)
       ? (rawExpenseCategories as ExpenseCategoryRecord[])
       : undefined;
     const expenseActivities = Array.isArray(rawExpenseActivities)
       ? (rawExpenseActivities as ExpenseActivityRecord[])
       : undefined;
+    const vouchers = Array.isArray(rawVouchers)
+      ? (rawVouchers as VoucherRecord[])
+      : [];
 
     const loadedState: StoreState = {
       businessLines: businessLines.map(rowToBusinessLine),
@@ -1247,6 +1260,7 @@ export async function loadStateFromSupabaseTables(
       costs: costs.map(rowToCost),
       expenseCategories,
       expenseActivities,
+      vouchers,
       expenseTransactions: expenseTransactions.map(rowToExpenseTx),
       commissions: commissions.map(rowToCommission),
       salesTargets: salesTargets.map(rowToSalesTarget),

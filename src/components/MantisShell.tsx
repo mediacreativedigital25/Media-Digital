@@ -31,6 +31,7 @@ import {
   Sun,
   Tag,
   Tags,
+  Ticket,
   TrendingUp,
   Users,
   Wallet,
@@ -45,6 +46,7 @@ export type PortalSection =
   | 'sales_orders'
   | 'invoices'
   | 'invoice_cancellations'
+  | 'vouchers'
   | 'billing_list'
   | 'receive_payment'
   | 'orders'
@@ -103,6 +105,12 @@ const PENJUALAN_SUBITEMS: NavItem[] = [
     label: 'Pembatalan Invoice',
     roles: ['super_admin', 'admin'],
     icon: FileX2,
+  },
+  {
+    id: 'vouchers',
+    label: 'Voucher',
+    roles: ['super_admin', 'admin'],
+    icon: Ticket,
   },
 ];
 
@@ -264,6 +272,7 @@ const PENJUALAN_IDS = new Set<PortalSection>([
   'sales_orders',
   'invoices',
   'invoice_cancellations',
+  'vouchers',
 ]);
 
 const PEMBAYARAN_IDS = new Set<PortalSection>(['billing_list', 'receive_payment']);

@@ -5,6 +5,7 @@ import { BusinessSettingsSection } from './components/BusinessSettingsSection.ts
 import { CashBankSection } from './components/CashBankSection.tsx';
 import { CashTransactionsSection } from './components/CashTransactionsSection.tsx';
 import { CatalogAdminAndOps, type ProductRouteState } from './components/CatalogAdminAndOps.tsx';
+import { CheckoutPage } from './components/CheckoutPage.tsx';
 import { ExpenseActivitiesSection } from './components/ExpenseActivitiesSection.tsx';
 import { ExpenseCategoriesSection } from './components/ExpenseCategoriesSection.tsx';
 import { ExpensesSection, type ExpenseRouteState } from './components/ExpensesSection.tsx';
@@ -18,7 +19,7 @@ import { OverviewAndFinance } from './components/OverviewAndFinance.tsx';
 import { PartnerClientDashboard } from './components/PartnerClientDashboard.tsx';
 import { PartnerSalesReportSection } from './components/PartnerSalesReportSection.tsx';
 import { PaymentSection, type PaymentRouteState } from './components/PaymentSection.tsx';
-import { PublicPayPage } from './components/PublicPayPage.tsx';
+import { PublicPayPage, type InitialOrderContext } from './components/PublicPayPage.tsx';
 import {
   SalesInvoiceCrud,
   type SalesInvoiceRouteState,
@@ -31,7 +32,14 @@ import {
 import { SalesReportSection } from './components/SalesReportSection.tsx';
 import { SoldProductsReportSection } from './components/SoldProductsReportSection.tsx';
 import { StorefrontView } from './components/StorefrontView.tsx';
+import { VoucherSection } from './components/VoucherSection.tsx';
 import { apiFetch } from './lib/api.ts';
+import {
+  clearStoredCart,
+  readStoredCart,
+  saveStoredCart,
+  type CartItem,
+} from './lib/cart.ts';
 import type {
   BusinessLine,
   CashBankAccount,
@@ -54,6 +62,7 @@ import type {
   SalesInvoice,
   SalesOrder,
   SalesTarget,
+  VoucherRecord,
 } from './types/domain.ts';
 
 const AUTH_TOKEN_STORAGE_KEY = 'mcd_auth_token';
@@ -84,7 +93,7 @@ function clearStoredAuthToken(): void {
 }
 
 interface NavHistoryState {
-  viewMode: 'storefront' | 'portal' | 'pay' | 'auth';
+  viewMode: 'storefront' | 'portal' | 'pay' | 'auth' | 'checkout';
   authTab?: 'login' | 'register';
   activeSection: PortalSection;
   salesOrderRoute: SalesOrderRouteState;
@@ -103,6 +112,9 @@ function getDefaultSectionForRole(_user: PublicUser): PortalSection {
 function buildNavPath(state: NavHistoryState): string {
   if (state.viewMode === 'auth') {
     return state.authTab === 'register' ? '/auth/register' : '/auth/login';
+  }
+  if (state.viewMode === 'checkout') {
+    return '/checkout';
   }
   if (state.viewMode === 'pay') {
     return state.publicInvoiceNumber
@@ -144,6 +156,9 @@ function buildNavPath(state: NavHistoryState): string {
   }
   if (state.activeSection === 'invoice_cancellations') {
     return '/portal/invoice-cancellations';
+  }
+  if (state.activeSection === 'vouchers') {
+    return '/portal/vouchers';
   }
   if (state.activeSection === 'receive_payment') {
     const payRoute = state.paymentRoute ?? { view: 'list' };
@@ -258,6 +273,7 @@ const VALID_PORTAL_SECTIONS = new Set<PortalSection>([
   'invoice_cancellations',
   'billing_list',
   'receive_payment',
+  'vouchers',
   'orders',
   'products',
   'product_categories',
@@ -300,6 +316,15 @@ function parseNavFromPath(pathname: string): NavHistoryState {
     return {
       viewMode: 'auth',
       authTab: isRegister ? 'register' : 'login',
+      activeSection: 'overview',
+      salesOrderRoute: { view: 'list' },
+      salesInvoiceRoute: { view: 'list' },
+      paymentRoute: { view: 'list' },
+    };
+  }
+  if (first === 'checkout') {
+    return {
+      viewMode: 'checkout',
       activeSection: 'overview',
       salesOrderRoute: { view: 'list' },
       salesInvoiceRoute: { view: 'list' },
@@ -413,6 +438,15 @@ function parseNavFromPath(pathname: string): NavHistoryState {
     return {
       viewMode: 'portal',
       activeSection: 'invoice_cancellations',
+      salesOrderRoute: { view: 'list' },
+      salesInvoiceRoute: { view: 'list' },
+      paymentRoute: { view: 'list' },
+    };
+  }
+  if (head === 'vouchers') {
+    return {
+      viewMode: 'portal',
+      activeSection: 'vouchers',
       salesOrderRoute: { view: 'list' },
       salesInvoiceRoute: { view: 'list' },
       paymentRoute: { view: 'list' },
@@ -627,12 +661,15 @@ function parseNavFromPath(pathname: string): NavHistoryState {
 }
 
 export default function App() {
-  const [viewMode, setViewMode] = useState<'storefront' | 'portal' | 'pay' | 'auth'>('storefront');
+  const [viewMode, setViewMode] = useState<'storefront' | 'portal' | 'pay' | 'auth' | 'checkout'>('storefront');
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [authNotice, setAuthNotice] = useState<string>('');
   const [authChecking, setAuthChecking] = useState<boolean>(() => Boolean(readStoredAuthToken()));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [isDark, setIsDark] = useState(false);
+  const [cartItems, setCartItems] = useState<CartItem[]>(() => readStoredCart());
+  const [directCheckoutItems, setDirectCheckoutItems] = useState<CartItem[] | null>(null);
+  const [recentOrderContext, setRecentOrderContext] = useState<InitialOrderContext | null>(null);
 
   // Auth token persisted in localStorage and verified via /api/auth/me on reload
   const [authToken, setAuthToken] = useState<string | null>(() => readStoredAuthToken());
@@ -678,6 +715,7 @@ export default function App() {
   const [notifications, setNotifications] = useState<NotificationLog[]>([]);
   const [users, setUsers] = useState<PublicUser[]>([]);
   const [salesCustomers, setSalesCustomers] = useState<PublicUser[]>([]);
+  const [vouchers, setVouchers] = useState<VoucherRecord[]>([]);
   const [integrationStatus, setIntegrationStatus] = useState<IntegrationStatus | null>(null);
   const [supabaseSchemaSql, setSupabaseSchemaSql] = useState<string | undefined>(undefined);
   const [monthFilter, setMonthFilter] = useState<string>('all');
@@ -780,7 +818,8 @@ export default function App() {
     const initial: NavHistoryState =
       initialCandidate.viewMode === 'portal' ||
       initialCandidate.viewMode === 'pay' ||
-      initialCandidate.viewMode === 'auth'
+      initialCandidate.viewMode === 'auth' ||
+      initialCandidate.viewMode === 'checkout'
         ? {
             ...initialCandidate,
             salesInvoiceRoute: initialCandidate.salesInvoiceRoute ?? { view: 'list' },
@@ -889,6 +928,10 @@ export default function App() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
   }, [isDark]);
+
+  useEffect(() => {
+    saveStoredCart(cartItems);
+  }, [cartItems]);
 
   const loadPublicCatalog = useCallback(async () => {
     try {
@@ -1005,6 +1048,9 @@ export default function App() {
             setIntegrationStatus(r.status);
             setSupabaseSchemaSql(r.supabaseSchemaSql);
           }),
+          apiFetch<{ vouchers: VoucherRecord[] }>('/api/vouchers', { token }).then((r) =>
+            setVouchers(r.vouchers || []),
+          ),
         );
       }
 
@@ -1102,6 +1148,76 @@ export default function App() {
     void refreshPortalData(token, user);
   }
 
+  function handleInlineAuthenticated(token: string, user: PublicUser) {
+    saveStoredAuthToken(token);
+    setAuthToken(token);
+    setCurrentUser(user);
+    setAuthNotice('');
+    void refreshPortalData(token, user);
+  }
+
+  const handleAddToCart = useCallback(
+    (productId: string, quantity: number) => {
+      const targetProduct = publicProducts.find((p) => p.id === productId);
+      const maxStock = targetProduct?.trackStock ? Math.max(1, targetProduct.stock ?? 0) : 999;
+      const safeAdd = Math.max(1, Math.floor(quantity || 1));
+      setCartItems((prev) => {
+        const existing = prev.find((item) => item.productId === productId);
+        if (existing) {
+          const nextQty = Math.min(maxStock, existing.quantity + safeAdd);
+          return prev.map((item) =>
+            item.productId === productId ? { ...item, quantity: nextQty } : item,
+          );
+        }
+        return [...prev, { productId, quantity: Math.min(maxStock, safeAdd) }];
+      });
+    },
+    [publicProducts],
+  );
+
+  const handleUpdateCartQty = useCallback(
+    (productId: string, quantity: number) => {
+      if (quantity <= 0) {
+        setCartItems((prev) => prev.filter((item) => item.productId !== productId));
+        return;
+      }
+      const targetProduct = publicProducts.find((p) => p.id === productId);
+      const maxStock = targetProduct?.trackStock ? Math.max(1, targetProduct.stock ?? 0) : 999;
+      const nextQty = Math.min(maxStock, Math.max(1, Math.floor(quantity)));
+      setCartItems((prev) =>
+        prev.map((item) => (item.productId === productId ? { ...item, quantity: nextQty } : item)),
+      );
+    },
+    [publicProducts],
+  );
+
+  const handleRemoveFromCart = useCallback((productId: string) => {
+    setCartItems((prev) => prev.filter((item) => item.productId !== productId));
+  }, []);
+
+  const handleStartCheckout = useCallback(
+    (directItem?: CartItem) => {
+      if (directItem) {
+        setDirectCheckoutItems([directItem]);
+      } else {
+        setDirectCheckoutItems(null);
+      }
+      void loadPublicCatalog();
+      navigateApp(
+        {
+          viewMode: 'checkout',
+          activeSection: 'overview',
+          salesOrderRoute: { view: 'list' },
+          salesInvoiceRoute: { view: 'list' },
+          paymentRoute: { view: 'list' },
+        },
+        false,
+      );
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [loadPublicCatalog, navigateApp],
+  );
+
   function handleLogout() {
     clearStoredAuthToken();
     pendingPortalNavRef.current = null;
@@ -1123,6 +1239,7 @@ export default function App() {
     setCommissions([]);
     setUsers([]);
     setSalesCustomers([]);
+    setVouchers([]);
     navigateApp(
       {
         viewMode: 'storefront',
@@ -1287,17 +1404,75 @@ export default function App() {
     );
   }
 
-  if (viewMode === 'pay') {
+  if (viewMode === 'checkout') {
+    const isDirectMode = directCheckoutItems !== null;
+    const checkoutItems = directCheckoutItems ?? cartItems;
     return (
-      <PublicPayPage
-        initialInvoiceNumber={publicInvoiceNumber}
-        paymentMethods={publicPaymentMethods.filter((m) => m.isActive && m.showInCatalog)}
+      <CheckoutPage
+        items={checkoutItems}
+        products={publicProducts}
+        partnerCodes={partnerCodes}
+        paymentMethods={publicPaymentMethods}
         businessSettings={businessSettings}
         currentUser={currentUser}
         authToken={authToken}
         isDark={isDark}
+        isDirectMode={isDirectMode}
         onToggleTheme={() => setIsDark((prev) => !prev)}
-        onBackHome={() =>
+        onAddItem={(productId, qty = 1) => {
+          const targetProduct = publicProducts.find((p) => p.id === productId);
+          const maxStock = targetProduct?.trackStock ? Math.max(1, targetProduct.stock ?? 0) : 999;
+          const safeAdd = Math.max(1, Math.floor(qty || 1));
+          if (isDirectMode) {
+            setDirectCheckoutItems((prev) => {
+              const list = prev ?? [];
+              const existing = list.find((item) => item.productId === productId);
+              if (existing) {
+                return list.map((item) =>
+                  item.productId === productId
+                    ? { ...item, quantity: Math.min(maxStock, item.quantity + safeAdd) }
+                    : item,
+                );
+              }
+              return [...list, { productId, quantity: Math.min(maxStock, safeAdd) }];
+            });
+            return;
+          }
+          handleAddToCart(productId, safeAdd);
+        }}
+        onUpdateItemQty={(productId, qty) => {
+          if (isDirectMode) {
+            if (qty <= 0) {
+              setDirectCheckoutItems((prev) =>
+                (prev ?? []).filter((item) => item.productId !== productId),
+              );
+            } else {
+              const targetProduct = publicProducts.find((p) => p.id === productId);
+              const maxStock = targetProduct?.trackStock
+                ? Math.max(1, targetProduct.stock ?? 0)
+                : 999;
+              const safeQty = Math.min(maxStock, Math.max(1, Math.floor(qty)));
+              setDirectCheckoutItems((prev) =>
+                (prev ?? []).map((item) =>
+                  item.productId === productId ? { ...item, quantity: safeQty } : item,
+                ),
+              );
+            }
+            return;
+          }
+          handleUpdateCartQty(productId, qty);
+        }}
+        onRemoveItem={(productId) => {
+          if (isDirectMode) {
+            setDirectCheckoutItems((prev) =>
+              (prev ?? []).filter((item) => item.productId !== productId),
+            );
+            return;
+          }
+          handleRemoveFromCart(productId);
+        }}
+        onBackToCatalog={() => {
+          setDirectCheckoutItems(null);
           navigateApp(
             {
               viewMode: 'storefront',
@@ -1307,8 +1482,69 @@ export default function App() {
               paymentRoute: { view: 'list' },
             },
             false,
-          )
-        }
+          );
+        }}
+        onOpenLogin={() => openAuthPage('login')}
+        onOrderCreated={(payload) => {
+          setRecentOrderContext({
+            order: payload.order,
+            notificationLog: payload.notificationLog,
+            hasAccount: payload.hasAccount,
+            verifiedPhone: payload.verifiedPhone,
+          });
+          if (payload.clearedCart) {
+            clearStoredCart();
+            setCartItems([]);
+          } else {
+            setDirectCheckoutItems(null);
+          }
+          navigateApp(
+            {
+              viewMode: 'pay',
+              activeSection: 'overview',
+              salesOrderRoute: { view: 'list' },
+              salesInvoiceRoute: { view: 'list' },
+              paymentRoute: { view: 'list' },
+              publicInvoiceNumber: payload.order.invoiceNumber,
+            },
+            false,
+          );
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
+    );
+  }
+
+  if (viewMode === 'pay') {
+    const matchedInitialContext =
+      recentOrderContext &&
+      publicInvoiceNumber &&
+      recentOrderContext.order.invoiceNumber.toUpperCase() === publicInvoiceNumber.toUpperCase()
+        ? recentOrderContext
+        : null;
+    return (
+      <PublicPayPage
+        initialInvoiceNumber={publicInvoiceNumber}
+        initialOrderContext={matchedInitialContext}
+        paymentMethods={publicPaymentMethods.filter((m) => m.isActive && m.showInCatalog)}
+        businessSettings={businessSettings}
+        currentUser={currentUser}
+        authToken={authToken}
+        isDark={isDark}
+        onToggleTheme={() => setIsDark((prev) => !prev)}
+        onBackHome={() => {
+          setRecentOrderContext(null);
+          navigateApp(
+            {
+              viewMode: 'storefront',
+              activeSection: 'overview',
+              salesOrderRoute: { view: 'list' },
+              salesInvoiceRoute: { view: 'list' },
+              paymentRoute: { view: 'list' },
+            },
+            false,
+          );
+        }}
         onOpenLogin={() => openAuthPage('login')}
         onEnterPortal={() => {
           if (currentUser) {
@@ -1317,7 +1553,14 @@ export default function App() {
             openAuthPage('login');
           }
         }}
-        onInvoiceChange={(invNo) =>
+        onAuthenticated={handleInlineAuthenticated}
+        onInvoiceChange={(invNo) => {
+          if (
+            recentOrderContext &&
+            invNo?.toUpperCase() !== recentOrderContext.order.invoiceNumber.toUpperCase()
+          ) {
+            setRecentOrderContext(null);
+          }
           navigateApp(
             {
               viewMode: 'pay',
@@ -1328,8 +1571,8 @@ export default function App() {
               publicInvoiceNumber: invNo,
             },
             true,
-          )
-        }
+          );
+        }}
       />
     );
   }
@@ -1347,6 +1590,11 @@ export default function App() {
           currentUser={currentUser}
           authToken={authToken}
           isDark={isDark}
+          cartItems={cartItems}
+          onAddToCart={handleAddToCart}
+          onUpdateCartQty={handleUpdateCartQty}
+          onRemoveFromCart={handleRemoveFromCart}
+          onStartCheckout={handleStartCheckout}
           onToggleTheme={() => setIsDark((prev) => !prev)}
           onOpenLogin={() => openAuthPage('login')}
           onEnterPortal={() => {
@@ -1537,6 +1785,17 @@ export default function App() {
             onOpenInvoiceDetail={(invoiceId) =>
               navigateToSection('invoices', undefined, { view: 'detail', invoiceId })
             }
+          />
+        )}
+
+      {activeSection === 'vouchers' &&
+        (currentUser.role === 'super_admin' || currentUser.role === 'admin') && (
+          <VoucherSection
+            authToken={authToken}
+            currentUser={currentUser}
+            vouchers={vouchers}
+            businessLines={businessLines}
+            onRefresh={() => refreshPortalData()}
           />
         )}
 

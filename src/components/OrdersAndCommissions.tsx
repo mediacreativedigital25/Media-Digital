@@ -1,6 +1,6 @@
 import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Check, Copy, ExternalLink, Plus, Printer, Upload, X } from 'lucide-react';
-import { apiFetch, formatDateShort, formatRupiah, isSafeMediaUrl } from '../lib/api.ts';
+import { apiFetch, formatDateShort, formatRupiah, isSafeMediaUrl, resolveMediaUrl } from '../lib/api.ts';
 import type {
   BusinessLineKey,
   CommissionRecord,
@@ -478,6 +478,11 @@ export function OrdersAndCommissions({
                       <div className="text-[11px] text-slate-500">
                         {order.businessLineName} · Qty {order.quantity}
                       </div>
+                      {order.items && order.items.length > 1 && (
+                        <div className="mt-0.5 text-[11px] text-slate-400">
+                          {order.items.map((it) => `${it.productName} (x${it.qty})`).join(', ')}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <div className="font-medium">{order.clientName}</div>
@@ -612,10 +617,10 @@ export function OrdersAndCommissions({
               <p className="mt-1 text-slate-500">
                 {selectedOrder.notes || 'Tidak ada catatan tambahan.'}
               </p>
-              {selectedOrder.paymentProofUrl && isSafeMediaUrl(selectedOrder.paymentProofUrl) && (
+              {selectedOrder.paymentProofUrl && isSafeMediaUrl(resolveMediaUrl(selectedOrder.paymentProofUrl)) && (
                 <div className="mt-3 border-t border-[#E6E8EC] pt-3 dark:border-slate-800">
                   <a
-                    href={selectedOrder.paymentProofUrl}
+                    href={resolveMediaUrl(selectedOrder.paymentProofUrl)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 font-medium text-[#1677FF] hover:underline"
