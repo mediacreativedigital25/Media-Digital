@@ -3,11 +3,108 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { createClient } from '@supabase/supabase-js';
-import sharp from 'sharp';
 
 export const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
 
+function isCloudflareWorkerRuntime(): boolean {
+  return process.env.CLOUDFLARE_WORKER === 'true';
+}
+
+function isSharpDisabled(): boolean {
+  return isCloudflareWorkerRuntime() || process.env.DISABLE_SHARP === 'true';
+}
+
+type SharpFactory = (
+  input: Buffer,
+  options?: Record<string, unknown>,
+) => {
+  metadata: () => Promise<{ width?: number; height?: number; format?: string; orientation?: number }>;
+  rotate: () => ReturnType<SharpFactory>;
+  resize: (opts: Record<string, unknown>) => ReturnType<SharpFactory>;
+  webp: (opts: Record<string, unknown>) => ReturnType<SharpFactory>;
+  toBuffer: () => Promise<Buffer>;
+};
+
+let sharpPromise: Promise<SharpFactory | null> | null = null;
+async function getSharp(): Promise<SharpFactory | null> {
+  if (isSharpDisabled()) return null;
+  if (!sharpPromise) {
+    sharpPromise = (async () => {
+      try {
+        const mod = await import('sharp');
+        const fn = (mod as unknown as { default?: unknown }).default ?? mod;
+        return typeof fn === 'function' ? (fn as SharpFactory) : null;
+      } catch {
+        return null;
+      }
+    })();
+  }
+  return sharpPromise;
+}
+
+function detectImageFormat(
+  buffer: Buffer,
+  mimeType: string,
+  originalName: string,
+): { ext: string; mimeType: string } | null {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { ext: '.jpg', mimeType: 'image/jpeg' };
+  }
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47
+  ) {
+    return { ext: '.png', mimeType: 'image/png' };
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('latin1') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('latin1') === 'WEBP'
+  ) {
+    return { ext: '.webp', mimeType: 'image/webp' };
+  }
+  if (
+    buffer.length >= 6 &&
+    (buffer.subarray(0, 6).toString('latin1') === 'GIF87a' ||
+      buffer.subarray(0, 6).toString('latin1') === 'GIF89a')
+  ) {
+    return { ext: '.gif', mimeType: 'image/gif' };
+  }
+  if (buffer.length >= 12 && buffer.subarray(4, 8).toString('latin1') === 'ftyp') {
+    const brand = buffer.subarray(8, 12).toString('latin1').toLowerCase();
+    if (brand.startsWith('avi') || brand === 'mif1' || brand === 'msf1') {
+      if (brand.startsWith('avi')) {
+        return { ext: '.avif', mimeType: 'image/avif' };
+      }
+      if (isHeicLikeUpload(mimeType, originalName)) {
+        const rawExt = path.extname(originalName || '').toLowerCase();
+        return rawExt === '.heif'
+          ? { ext: '.heif', mimeType: 'image/heif' }
+          : { ext: '.heic', mimeType: 'image/heic' };
+      }
+      return { ext: '.heic', mimeType: 'image/heic' };
+    }
+    if (brand.startsWith('hei') || brand.startsWith('heix') || brand.startsWith('hevc')) {
+      const rawExt = path.extname(originalName || '').toLowerCase();
+      return rawExt === '.heif'
+        ? { ext: '.heif', mimeType: 'image/heif' }
+        : { ext: '.heic', mimeType: 'image/heic' };
+    }
+  }
+  if (isHeicLikeUpload(mimeType, originalName)) {
+    const rawExt = path.extname(originalName || '').toLowerCase();
+    return rawExt === '.heif'
+      ? { ext: '.heif', mimeType: 'image/heif' }
+      : { ext: '.heic', mimeType: 'image/heic' };
+  }
+  return null;
+}
+
 function ensureUploadsDir(): void {
+  if (isCloudflareWorkerRuntime()) return;
   if (!fs.existsSync(UPLOADS_DIR)) {
     fs.mkdirSync(UPLOADS_DIR, { recursive: true });
   }
@@ -181,6 +278,24 @@ async function processMediaForUpload(params: {
   const maxDimension = isCompactDocument ? 1280 : 1600;
   const quality = isCompactDocument ? 82 : 80;
   const heicLike = isHeicLikeUpload(params.mimeType, params.originalName);
+
+  const sharp = await getSharp();
+  if (!sharp) {
+    const detected = detectImageFormat(params.buffer, params.mimeType, params.originalName);
+    if (!detected) {
+      throw new Error(
+        'File gambar tidak valid. Gunakan JPG, PNG, WebP, GIF, AVIF, HEIC/HEIF, atau PDF.',
+      );
+    }
+    return {
+      buffer: params.buffer,
+      ext: detected.ext,
+      mimeType: detected.mimeType,
+      sizeBytes: params.buffer.length,
+      convertedToWebp: false,
+      fallbackUsed: true,
+    };
+  }
 
   try {
     const meta = await sharp(params.buffer, {
@@ -402,6 +517,11 @@ export async function uploadMediaFile(params: {
   if (isRequireSupabase() && params.scope !== 'payment_proof') {
     throw new Error(
       'Mode REQUIRE_SUPABASE aktif: upload media ke disk lokal dinonaktifkan. Konfigurasi Cloudflare R2 atau Supabase Storage terlebih dahulu.',
+    );
+  }
+  if (isCloudflareWorkerRuntime()) {
+    throw new Error(
+      'Penyimpanan file lokal tidak tersedia di Cloudflare Workers. Konfigurasi Cloudflare R2 atau Supabase Storage.',
     );
   }
 

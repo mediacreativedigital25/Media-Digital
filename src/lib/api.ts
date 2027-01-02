@@ -105,11 +105,19 @@ export async function apiFetch<T>(
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   const fullUrl = `${apiBase}${cleanPath}`;
 
-  const res = await fetch(fullUrl, {
-    ...rest,
-    headers: mergedHeaders,
-    body,
-  });
+  let res: Response;
+  try {
+    res = await fetch(fullUrl, {
+      ...rest,
+      headers: mergedHeaders,
+      body,
+    });
+  } catch {
+    throw new ApiError(
+      'Tidak dapat terhubung ke server. Periksa koneksi internet atau pastikan layanan backend sedang aktif.',
+      0,
+    );
+  }
 
   const rawText = await res.text();
   let data: (T & { error?: string; retryAfterSeconds?: number }) | null = null;

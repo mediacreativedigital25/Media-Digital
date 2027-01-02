@@ -308,13 +308,34 @@ const RESET_OTP_TTL_MS = 10 * 60 * 1000;
 const RESET_OTP_MAX_ATTEMPTS = 5;
 const passwordResetOtps = new Map<string, ResetOtpRecord>(); // normalized email -> record
 
+function hashOtpCode(code: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const digest = crypto.createHash('sha256').update(`${salt}:${code}`).digest('hex');
+  return `${salt}:${digest}`;
+}
+
+function verifyOtpCode(code: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  try {
+    const derived = crypto.createHash('sha256').update(`${salt}:${code}`).digest();
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
 export function createPasswordResetOtp(userId: string, email: string): string {
   const now = Date.now();
   for (const [key, rec] of passwordResetOtps.entries()) {
     if (now > rec.expiresAt) passwordResetOtps.delete(key);
   }
   const code = String(crypto.randomInt(100000, 1000000));
-  const otpHash = hashPassword(code);
+  const otpHash = hashOtpCode(code);
   passwordResetOtps.set(email.trim().toLowerCase(), {
     userId,
     otpHash,
@@ -340,7 +361,7 @@ export function verifyAndConsumePasswordResetOtp(
     };
   }
 
-  if (!verifyPassword(code.trim(), record.otpHash)) {
+  if (!verifyOtpCode(code.trim(), record.otpHash)) {
     record.attempts += 1;
     if (record.attempts >= RESET_OTP_MAX_ATTEMPTS) {
       passwordResetOtps.delete(key);

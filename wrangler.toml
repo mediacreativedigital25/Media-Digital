@@ -1,9 +1,29 @@
-name = "media-creative-digital"
-main = "server.ts"
-compatibility_date = "2024-01-01"
-
-[site]
-bucket = "./dist"
+name = "media-creative-digital-api"
+main = "worker.ts"
+compatibility_date = "2025-09-01"
+compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
 
 [vars]
-NODE_VERSION = "22"
+NODE_ENV = "production"
+CLOUDFLARE_WORKER = "true"
+DISABLE_SHARP = "true"
+REQUIRE_SUPABASE = "true"
+SUPABASE_STORAGE_BUCKET = "mcd-media"
+
+[alias]
+sharp = "./server/worker-shims/sharp.ts"
+vite = "./server/worker-shims/vite.ts"
+"dotenv/config" = "./server/worker-shims/dotenv.ts"
+
+# Pasang secret berikut di Cloudflare Dashboard (Workers & Pages -> Settings -> Variables and Secrets)
+# atau melalui CLI:
+#   npx wrangler secret put SUPABASE_URL
+#   npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+#   npx wrangler secret put SESSION_SECRET
+#   npx wrangler secret put WP_WEBHOOK_SECRET
+#   npx wrangler secret put FONNTE_TOKEN
+#   npx wrangler secret put R2_ENDPOINT
+#   npx wrangler secret put R2_ACCESS_KEY_ID
+#   npx wrangler secret put R2_SECRET_ACCESS_KEY
+#   npx wrangler secret put R2_BUCKET
+#   npx wrangler secret put R2_PUBLIC_URL

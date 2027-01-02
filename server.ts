@@ -393,18 +393,31 @@ async function resolveOptionalUser(req: Request): Promise<PublicUser | undefined
   return user && user.isActive ? user : undefined;
 }
 
-async function startServer(): Promise<void> {
+export async function createApp(options: { worker?: boolean } = {}): Promise<express.Express> {
+  const isWorker = Boolean(options.worker) || process.env.CLOUDFLARE_WORKER === 'true';
   const isProduction =
+    isWorker ||
     process.env.NODE_ENV === 'production' ||
     Boolean(process.env.RAILWAY_ENVIRONMENT) ||
     Boolean(process.env.RENDER);
 
   let storeInitError: string | null = null;
-  try {
-    await store.init();
-  } catch (err) {
-    storeInitError = err instanceof Error ? err.message : String(err);
-    console.error('[startup] Inisialisasi database gagal:', storeInitError);
+  let storeInitDone = false;
+
+  const ensureStoreInitialized = async (): Promise<void> => {
+    if (storeInitDone) return;
+    try {
+      await store.init();
+      storeInitDone = true;
+      storeInitError = null;
+    } catch (err) {
+      storeInitError = err instanceof Error ? err.message : String(err);
+      console.error('[startup] Inisialisasi database gagal:', storeInitError);
+    }
+  };
+
+  if (!isWorker) {
+    await ensureStoreInitialized();
   }
 
   const app = express();
@@ -419,6 +432,7 @@ async function startServer(): Promise<void> {
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    res.setHeader('Access-Control-Expose-Headers', 'Retry-After');
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -429,7 +443,10 @@ async function startServer(): Promise<void> {
     next();
   });
 
-  app.get('/api/health', (_req: Request, res: Response) => {
+  app.get('/api/health', async (_req: Request, res: Response) => {
+    if (isWorker && !storeInitDone) {
+      await ensureStoreInitialized();
+    }
     if (storeInitError) {
       res.status(503).json({ ok: false, error: storeInitError });
       return;
@@ -438,11 +455,19 @@ async function startServer(): Promise<void> {
       ok: true,
       mode: store.getActiveSyncMode(),
       supabaseConfigured: isSupabaseConfigured(),
+      runtime: isWorker ? 'cloudflare_worker' : 'node',
     });
   });
 
-  app.use('/api', (req: Request, res: Response, next: express.NextFunction) => {
-    if (storeInitError && req.path !== '/health') {
+  app.use('/api', async (req: Request, res: Response, next: express.NextFunction) => {
+    if (req.path === '/health') {
+      next();
+      return;
+    }
+    if (isWorker && !storeInitDone) {
+      await ensureStoreInitialized();
+    }
+    if (storeInitError) {
       res.status(503).json({ error: storeInitError });
       return;
     }
@@ -4239,6 +4264,17 @@ async function startServer(): Promise<void> {
     }
   });
 
+  if (isWorker) {
+    app.get('/', (_req: Request, res: Response) => {
+      res.json({
+        ok: true,
+        service: 'media-creative-digital-api',
+        runtime: 'cloudflare_worker',
+      });
+    });
+    return app;
+  }
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -4254,15 +4290,31 @@ async function startServer(): Promise<void> {
     });
   }
 
+  return app;
+}
+
+export async function startServer(): Promise<void> {
+  const isProduction =
+    process.env.NODE_ENV === 'production' ||
+    Boolean(process.env.RAILWAY_ENVIRONMENT) ||
+    Boolean(process.env.RENDER);
+  const app = await createApp({ worker: false });
   const port = Number(process.env.PORT || 3000);
   app.listen(port, '0.0.0.0', () => {
     console.log(
-      `Media Creative Digital server aktif di port ${port} (env=${isProduction ? 'production' : 'development'}, db=${storeInitError ? 'error' : store.getActiveSyncMode()})`,
+      `Media Creative Digital server aktif di port ${port} (env=${isProduction ? 'production' : 'development'}, db=${store.getActiveSyncMode()})`,
     );
   });
 }
 
-startServer().catch((err) => {
-  console.error('Gagal menjalankan server:', err);
-  process.exit(1);
-});
+const isNodeDirectEntry =
+  process.env.CLOUDFLARE_WORKER !== 'true' &&
+  typeof process.argv?.[1] === 'string' &&
+  /server\.(ts|js|mjs|cjs)$/i.test(process.argv[1]);
+
+if (isNodeDirectEntry) {
+  startServer().catch((err) => {
+    console.error('Gagal menjalankan server:', err);
+    process.exit(1);
+  });
+}

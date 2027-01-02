@@ -1092,6 +1092,7 @@ class StoreRepository {
   }
 
   private ensureDataDir(): void {
+    if (process.env.CLOUDFLARE_WORKER === 'true') return;
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
@@ -1697,6 +1698,12 @@ class StoreRepository {
       );
     }
 
+    if (process.env.CLOUDFLARE_WORKER === 'true') {
+      throw new Error(
+        'Cloudflare Workers membutuhkan SUPABASE_URL dan SUPABASE_SERVICE_ROLE_KEY untuk penyimpanan data.',
+      );
+    }
+
     this.syncMode = 'local_store';
     this.ensureDataDir();
     if (fs.existsSync(STORE_FILE)) {
@@ -1721,6 +1728,7 @@ class StoreRepository {
   }
 
   private saveLocal(): void {
+    if (process.env.CLOUDFLARE_WORKER === 'true') return;
     this.ensureDataDir();
     const tmpFile = `${STORE_FILE}.tmp`;
     fs.writeFileSync(tmpFile, JSON.stringify(this.state, null, 2), 'utf8');
