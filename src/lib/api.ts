@@ -44,6 +44,27 @@ export function formatDateTime(iso: string): string {
   }).format(date);
 }
 
+function toSortTimestamp(value?: string | null): number {
+  if (!value) return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function compareNewestFirst(
+  aPrimaryDate?: string | null,
+  bPrimaryDate?: string | null,
+  aSecondaryDate?: string | null,
+  bSecondaryDate?: string | null,
+  aCode?: string | null,
+  bCode?: string | null,
+): number {
+  const primaryDiff = toSortTimestamp(bPrimaryDate) - toSortTimestamp(aPrimaryDate);
+  if (primaryDiff !== 0) return primaryDiff;
+  const secondaryDiff = toSortTimestamp(bSecondaryDate) - toSortTimestamp(aSecondaryDate);
+  if (secondaryDiff !== 0) return secondaryDiff;
+  return String(bCode || '').localeCompare(String(aCode || ''), undefined, { numeric: true });
+}
+
 export function resolveMediaUrl(url?: string): string {
   if (!url) return '';
   const trimmed = url.trim();
@@ -51,13 +72,16 @@ export function resolveMediaUrl(url?: string): string {
     /^https?:\/\/[a-f0-9]{32}\.r2\.cloudflarestorage\.com\/[^/]+\/(.+)$/i,
   );
   if (pathStyleMatch) {
-    return `/api/media/r2/${pathStyleMatch[1]}`;
+    return buildApiUrl(`/api/media/r2/${pathStyleMatch[1]}`);
   }
   const virtualStyleMatch = trimmed.match(
     /^https?:\/\/[^/]+\.[a-f0-9]{32}\.r2\.cloudflarestorage\.com\/(.+)$/i,
   );
   if (virtualStyleMatch) {
-    return `/api/media/r2/${virtualStyleMatch[1]}`;
+    return buildApiUrl(`/api/media/r2/${virtualStyleMatch[1]}`);
+  }
+  if (trimmed.startsWith('/api/')) {
+    return buildApiUrl(trimmed);
   }
   return trimmed;
 }

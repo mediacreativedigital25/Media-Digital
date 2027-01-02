@@ -211,15 +211,12 @@ export function BusinessSettingsSection({
       formData.append('file', file);
       formData.append('folder', 'homepage');
 
-      const res = await fetch('/api/media/upload', {
+      const data = await apiFetch<{ url?: string; error?: string }>('/api/media/upload', {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${authToken}`,
-        },
+        token: authToken,
         body: formData,
       });
-      const data = (await res.json()) as { url?: string; error?: string };
-      if (!res.ok || !data.url) {
+      if (!data.url) {
         throw new Error(data.error || 'Gagal mengunggah logo.');
       }
       updateField('logoUrl', data.url);

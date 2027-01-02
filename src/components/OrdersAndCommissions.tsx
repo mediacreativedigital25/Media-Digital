@@ -1,6 +1,6 @@
 import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Check, Copy, ExternalLink, Plus, Printer, Upload, X } from 'lucide-react';
-import { apiFetch, formatDateShort, formatRupiah, isSafeMediaUrl, resolveMediaUrl } from '../lib/api.ts';
+import { apiFetch, compareNewestFirst, formatDateShort, formatRupiah, isSafeMediaUrl, resolveMediaUrl } from '../lib/api.ts';
 import type {
   BusinessLineKey,
   CommissionRecord,
@@ -94,7 +94,9 @@ export function OrdersAndCommissions({
         o.productName.toLowerCase().includes(q) ||
         (o.partnerCode || '').toLowerCase().includes(q);
       return matchLine && matchStatus && matchFrom && matchTo && matchSearch;
-    });
+    }).sort((a, b) =>
+      compareNewestFirst(a.createdAt, b.createdAt, undefined, undefined, a.invoiceNumber, b.invoiceNumber),
+    );
   }, [orders, lineFilter, statusFilter, dateFrom, dateTo, searchQuery]);
 
   const displayedOrders = useMemo(
@@ -116,7 +118,9 @@ export function OrdersAndCommissions({
         c.partnerCode.toLowerCase().includes(q) ||
         c.productName.toLowerCase().includes(q);
       return matchStatus && matchFrom && matchTo && matchSearch;
-    });
+    }).sort((a, b) =>
+      compareNewestFirst(a.createdAt, b.createdAt, undefined, undefined, a.invoiceNumber, b.invoiceNumber),
+    );
   }, [commissions, commStatusFilter, commDateFrom, commDateTo, commSearch]);
 
   const displayedCommissions = useMemo(

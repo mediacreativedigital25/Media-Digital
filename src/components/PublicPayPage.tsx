@@ -11,6 +11,7 @@ import {
   Loader2,
   LogIn,
   Moon,
+  QrCode,
   Search,
   Sun,
   Trash2,
@@ -170,6 +171,7 @@ export function PublicPayPage({
   const [submitError, setSubmitError] = useState('');
   const [submitSuccess, setSubmitSuccess] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [failedQrisIds, setFailedQrisIds] = useState<Record<string, boolean>>({});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -204,6 +206,22 @@ export function PublicPayPage({
       setSelectedMethod(paymentMethods[0].name);
     }
   }, [paymentMethods, selectedMethod]);
+
+  const selectedAccount = paymentMethods.find((m) => m.name === selectedMethod) ?? null;
+  const isSelectedQris = Boolean(
+    selectedAccount &&
+      (selectedAccount.accountType === 'qris' ||
+        selectedAccount.bankLogoSlug === 'qris' ||
+        selectedAccount.name.toLowerCase().includes('qris') ||
+        selectedAccount.bankName.toLowerCase().includes('qris')),
+  );
+  const selectedQrisUrl = selectedAccount ? resolveMediaUrl(selectedAccount.qrisImageUrl) : '';
+  const hasValidSelectedQris = Boolean(
+    selectedAccount &&
+      selectedQrisUrl &&
+      isSafeMediaUrl(selectedQrisUrl) &&
+      !failedQrisIds[selectedAccount.id],
+  );
 
   async function runLookup(targetInv: string, phone: string, silentOnAuthError = false) {
     const cleanInv = targetInv.trim();
@@ -382,22 +400,15 @@ export function PublicPayPage({
       formData.append('paymentDate', paymentDate);
       if (notes.trim()) formData.append('notes', notes.trim());
 
-      const res = await fetch(
-        `/api/public/orders/${encodeURIComponent(order.id)}/payment-proof`,
-        {
-          method: 'POST',
-          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-          body: formData,
-        },
-      );
-      const data = (await res.json()) as {
+      const data = await apiFetch<{
         error?: string;
         order?: OrderRecord;
         payment?: { paymentNumber: string; amount: number };
-      };
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal mengirim bukti pembayaran.');
-      }
+      }>(`/api/public/orders/${encodeURIComponent(order.id)}/payment-proof`, {
+        method: 'POST',
+        token: authToken || undefined,
+        body: formData,
+      });
 
       setProofFile(null);
       setNotes('');
@@ -927,57 +938,82 @@ export function PublicPayPage({
                     Rekening &amp; Metode Pembayaran
                   </h2>
                   <div className="mt-3 space-y-2.5">
-                    {paymentMethods.map((m) => (
-                      <div
-                        key={m.id}
-                        className="rounded-lg border border-[#E6E8EC] p-3 text-xs dark:border-slate-800"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-center gap-2.5">
-                            <BankLogoBadge
-                              bankName={m.bankName}
-                              bankLogoSlug={m.bankLogoSlug}
-                              accountType={m.accountType}
-                            />
-                            <div>
-                              <div className="font-semibold">{m.name}</div>
-                              <div className="font-mono-tabular text-slate-600 dark:text-slate-300">
-                                {m.bankName} {m.accountNumber !== '-' ? m.accountNumber : ''}
-                              </div>
-                              <div className="text-[11px] text-slate-500">
-                                a.n. {m.accountHolder}
+                    {paymentMethods.map((m) => {
+                      const isCardSelected = selectedMethod === m.name;
+                      const isQrisCard =
+                        m.accountType === 'qris' ||
+                        m.bankLogoSlug === 'qris' ||
+                        m.name.toLowerCase().includes('qris') ||
+                        m.bankName.toLowerCase().includes('qris');
+                      return (
+                        <div
+                          key={m.id}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => setSelectedMethod(m.name)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedMethod(m.name);
+                            }
+                          }}
+                          className={`cursor-pointer rounded-lg border p-3 text-xs transition ${
+                            isCardSelected
+                              ? 'border-[#1677FF] bg-[#F0F7FF]/60 dark:border-[#1677FF] dark:bg-[#1677FF]/10'
+                              : 'border-[#E6E8EC] hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2.5">
+                              <BankLogoBadge
+                                bankName={m.bankName}
+                                bankLogoSlug={m.bankLogoSlug}
+                                accountType={m.accountType}
+                              />
+                              <div>
+                                <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                                  <span>{m.name}</span>
+                                  {isQrisCard && (
+                                    <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                      <QrCode className="h-2.5 w-2.5" />
+                                      QRIS
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="font-mono-tabular text-slate-600 dark:text-slate-300">
+                                  {m.bankName} {m.accountNumber !== '-' ? m.accountNumber : ''}
+                                </div>
+                                <div className="text-[11px] text-slate-500">
+                                  a.n. {m.accountHolder}
+                                </div>
                               </div>
                             </div>
+                            {m.accountNumber && m.accountNumber !== '-' && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  copyText(m.id, m.accountNumber);
+                                }}
+                                className="inline-flex shrink-0 items-center gap-1 rounded border border-[#E6E8EC] bg-white px-2 py-1 text-[11px] hover:bg-[#F5F6F8] dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
+                              >
+                                {copiedId === m.id ? (
+                                  <Check className="h-3 w-3 text-[#52C41A]" />
+                                ) : (
+                                  <Copy className="h-3 w-3" />
+                                )}
+                                <span>{copiedId === m.id ? 'Tersalin' : 'Salin'}</span>
+                              </button>
+                            )}
                           </div>
-                          {m.accountNumber && m.accountNumber !== '-' && (
-                            <button
-                              type="button"
-                              onClick={() => copyText(m.id, m.accountNumber)}
-                              className="inline-flex shrink-0 items-center gap-1 rounded border border-[#E6E8EC] px-2 py-1 text-[11px] hover:bg-[#F5F6F8] dark:border-slate-700 dark:hover:bg-slate-800"
-                            >
-                              {copiedId === m.id ? (
-                                <Check className="h-3 w-3 text-[#52C41A]" />
-                              ) : (
-                                <Copy className="h-3 w-3" />
-                              )}
-                              <span>{copiedId === m.id ? 'Tersalin' : 'Salin'}</span>
-                            </button>
+                          {isQrisCard && !isCardSelected && (
+                            <div className="mt-2 text-[11px] font-medium text-[#1677FF]">
+                              Klik untuk menampilkan kode QRIS
+                            </div>
                           )}
                         </div>
-                        {(() => {
-                          const qrisUrl = resolveMediaUrl(m.qrisImageUrl);
-                          if (!qrisUrl || !isSafeMediaUrl(qrisUrl)) return null;
-                          return (
-                            <img
-                              src={qrisUrl}
-                              alt={`QRIS ${m.name}`}
-                              referrerPolicy="no-referrer"
-                              className="mt-3 max-h-56 w-auto rounded-lg border border-[#E6E8EC] bg-white object-contain p-1 dark:border-slate-700"
-                            />
-                          );
-                        })()}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                   {businessSettings?.paymentNote && (
                     <p className="mt-3 rounded-lg border border-[#E6E8EC] bg-[#FAFAFB] px-3 py-2 text-[11px] leading-relaxed text-slate-600 dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-300">
@@ -1028,6 +1064,80 @@ export function PublicPayPage({
                         )}
                       </select>
                     </div>
+
+                    {isSelectedQris && selectedAccount && (
+                      <div className="rounded-xl border border-[#DCE8FA] bg-[#F5F9FF] p-4 dark:border-slate-700 dark:bg-slate-800/70">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1D2129] dark:text-white">
+                            <QrCode className="h-4 w-4 text-[#1677FF]" />
+                            <span>Scan {selectedAccount.name}</span>
+                          </div>
+                          {hasValidSelectedQris && (
+                            <a
+                              href={selectedQrisUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1677FF] hover:underline"
+                            >
+                              <span>Ukuran penuh</span>
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </div>
+
+                        {hasValidSelectedQris ? (
+                          <div className="mt-3 flex flex-col items-center">
+                            <a
+                              href={selectedQrisUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="block rounded-xl border border-[#E6E8EC] bg-white p-2.5 shadow-sm transition hover:border-[#1677FF] dark:border-slate-600"
+                            >
+                              <img
+                                src={selectedQrisUrl}
+                                alt={`QRIS ${selectedAccount.name}`}
+                                referrerPolicy="no-referrer"
+                                onError={() =>
+                                  setFailedQrisIds((prev) => ({
+                                    ...prev,
+                                    [selectedAccount.id]: true,
+                                  }))
+                                }
+                                className="max-h-72 w-auto max-w-[240px] rounded-lg bg-white object-contain"
+                              />
+                            </a>
+                            <div className="mt-2.5 space-y-0.5 text-center text-[11px] text-slate-600 dark:text-slate-300">
+                              <div>
+                                a.n. <strong>{selectedAccount.accountHolder}</strong>
+                                {selectedAccount.accountNumber &&
+                                selectedAccount.accountNumber !== '-'
+                                  ? ` · NMID ${selectedAccount.accountNumber}`
+                                  : ''}
+                              </div>
+                              <div>
+                                Nominal:{' '}
+                                <strong className="font-mono-tabular text-[#1677FF]">
+                                  {formatRupiah(
+                                    Number(amountInput) > 0
+                                      ? Number(amountInput)
+                                      : remainingAmount,
+                                  )}
+                                </strong>
+                              </div>
+                              <p className="pt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                                Scan melalui e-wallet atau mobile banking, lalu unggah bukti bayar di bawah.
+                              </p>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="mt-2.5 rounded-lg border border-dashed border-[#DCE8FA] bg-white px-3 py-3 text-center text-[11px] text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
+                            {selectedAccount.qrisImageUrl
+                              ? 'Gambar QRIS gagal dimuat. Silakan coba muat ulang atau pilih metode transfer bank.'
+                              : 'Gambar QRIS belum diunggah oleh admin. Silakan pilih metode transfer bank atau hubungi admin.'}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>

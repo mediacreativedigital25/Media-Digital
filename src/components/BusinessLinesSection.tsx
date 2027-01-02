@@ -101,13 +101,12 @@ export function BusinessLinesSection({
       const formData = new FormData();
       formData.append('file', file);
       formData.append('folder', 'business-lines');
-      const res = await fetch('/api/media/upload', {
+      const data = await apiFetch<{ url?: string; error?: string }>('/api/media/upload', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${authToken}` },
+        token: authToken,
         body: formData,
       });
-      const data = (await res.json()) as { url?: string; error?: string };
-      if (!res.ok || !data.url) {
+      if (!data.url) {
         throw new Error(data.error || 'Gagal mengunggah logo.');
       }
       setLogoUrl(data.url);

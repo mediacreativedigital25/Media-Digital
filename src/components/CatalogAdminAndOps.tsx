@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import {
   apiFetch,
+  buildApiUrl,
+  compareNewestFirst,
   formatDateTime,
   formatRupiah,
   getApiBaseUrl,
@@ -322,6 +324,9 @@ export function CatalogAdminAndOps({
           p.businessLineName.toLowerCase().includes(q);
         return matchLine && matchStatus && matchQ;
       })
+      .sort((a, b) =>
+        compareNewestFirst(a.createdAt, b.createdAt, undefined, undefined, a.sku || a.name, b.sku || b.name),
+      )
       .slice(0, prodPageSize);
   }, [products, prodSearch, prodLine, prodStatus, prodPageSize]);
 
@@ -336,6 +341,9 @@ export function CatalogAdminAndOps({
           m.uploadedBy.toLowerCase().includes(q);
         return matchScope && matchQ;
       })
+      .sort((a, b) =>
+        compareNewestFirst(a.createdAt, b.createdAt, undefined, undefined, a.originalName, b.originalName),
+      )
       .slice(0, mediaPageSize);
   }, [mediaAssets, mediaSearch, mediaFilterScope, mediaPageSize]);
 
@@ -355,6 +363,9 @@ export function CatalogAdminAndOps({
           n.message.toLowerCase().includes(q);
         return matchStatus && matchFrom && matchTo && matchQ;
       })
+      .sort((a, b) =>
+        compareNewestFirst(a.createdAt, b.createdAt, undefined, undefined, a.invoiceNumber, b.invoiceNumber),
+      )
       .slice(0, notifPageSize);
   }, [notifications, notifSearch, notifStatus, notifDateFrom, notifDateTo, notifPageSize]);
 
@@ -2751,7 +2762,7 @@ add_action('admin_menu', function () {
               onClick={async () => {
                 setInfraBusy('schema');
                 try {
-                  const res = await fetch('/api/integrations/supabase/schema.sql', {
+                  const res = await fetch(buildApiUrl('/api/integrations/supabase/schema.sql'), {
                     headers: { Authorization: `Bearer ${authToken}` },
                   });
                   if (!res.ok) throw new Error('Gagal mengunduh schema.sql.');
@@ -2784,7 +2795,7 @@ add_action('admin_menu', function () {
               onClick={async () => {
                 setInfraBusy('export');
                 try {
-                  const res = await fetch('/api/integrations/backup/export', {
+                  const res = await fetch(buildApiUrl('/api/integrations/backup/export'), {
                     headers: { Authorization: `Bearer ${authToken}` },
                   });
                   if (!res.ok) throw new Error('Gagal mengekspor backup data.');
@@ -2840,16 +2851,14 @@ add_action('admin_menu', function () {
                   try {
                     const formData = new FormData();
                     formData.append('file', file);
-                    const res = await fetch('/api/integrations/backup/import', {
-                      method: 'POST',
-                      headers: { Authorization: `Bearer ${authToken}` },
-                      body: formData,
-                    });
-                    const data = (await res.json()) as {
+                    const data = await apiFetch<{
                       error?: string;
                       result?: { syncedTables: string[]; totalRows: number; mode: string };
-                    };
-                    if (!res.ok) throw new Error(data.error || 'Gagal mengimpor backup.');
+                    }>('/api/integrations/backup/import', {
+                      method: 'POST',
+                      token: authToken,
+                      body: formData,
+                    });
                     await onRefresh();
                     await showAlert({
                       title: 'Import Berhasil',

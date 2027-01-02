@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { apiFetch, formatDateShort, formatRupiah } from '../lib/api.ts';
+import { apiFetch, compareNewestFirst, formatDateShort, formatRupiah } from '../lib/api.ts';
 import {
   getJakartaTodayDateStr,
   isVoucherExpired,
@@ -165,7 +165,9 @@ export function VoucherSection({
         v.name.toLowerCase().includes(q) ||
         (v.description || '').toLowerCase().includes(q);
       return matchStatus && matchQ;
-    });
+    }).sort((a, b) =>
+      compareNewestFirst(a.createdAt, b.createdAt, a.updatedAt, b.updatedAt, a.code, b.code),
+    );
   }, [vouchers, searchQuery, statusFilter, todayStr]);
 
   const visibleRows = useMemo(() => filtered.slice(0, pageSize), [filtered, pageSize]);

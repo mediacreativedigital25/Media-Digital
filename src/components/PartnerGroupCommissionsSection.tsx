@@ -16,7 +16,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { apiFetch, formatDateShort, formatRupiah, isSafeMediaUrl, resolveMediaUrl } from '../lib/api.ts';
+import { apiFetch, compareNewestFirst, formatDateShort, formatRupiah, isSafeMediaUrl, resolveMediaUrl } from '../lib/api.ts';
 import type {
   CashBankAccount,
   CommissionPayoutRequest,
@@ -208,7 +208,9 @@ export function PartnerGroupCommissionsSection({
         (c.resellerCode || '').toLowerCase().includes(q) ||
         c.productName.toLowerCase().includes(q);
       return matchSaving && matchFrom && matchTo && matchSearch;
-    });
+    }).sort((a, b) =>
+      compareNewestFirst(a.createdAt, b.createdAt, undefined, undefined, a.invoiceNumber, b.invoiceNumber),
+    );
   }, [scopedCommissions, savingFilter, dateFrom, dateTo, searchQuery]);
 
   const displayedCommissions = useMemo(
@@ -227,7 +229,9 @@ export function PartnerGroupCommissionsSection({
         p.partnerCode.toLowerCase().includes(q) ||
         (p.bankAccountInfo || '').toLowerCase().includes(q);
       return matchStatus && matchSearch;
-    });
+    }).sort((a, b) =>
+      compareNewestFirst(a.createdAt, b.createdAt, undefined, undefined, a.requestNumber, b.requestNumber),
+    );
   }, [scopedPayouts, payoutStatusFilter, payoutSearch]);
 
   const displayedPayouts = useMemo(

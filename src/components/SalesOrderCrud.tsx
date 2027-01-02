@@ -11,7 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { apiFetch, formatDateShort, formatRupiah } from '../lib/api.ts';
+import { apiFetch, compareNewestFirst, formatDateShort, formatRupiah } from '../lib/api.ts';
 import { normalizeVoucherCode } from '../lib/voucher.ts';
 import {
   calculateUserDiscountForLines,
@@ -392,7 +392,9 @@ export function SalesOrderCrud({
         (so.linkedInvoiceNumber || '').toLowerCase().includes(q) ||
         so.items.some((it) => it.productName.toLowerCase().includes(q));
       return matchLine && matchStatus && matchSource && matchFrom && matchTo && matchQuery;
-    });
+    }).sort((a, b) =>
+      compareNewestFirst(a.soDate, b.soDate, a.createdAt, b.createdAt, a.soNumber, b.soNumber),
+    );
   }, [
     salesOrders,
     lineFilter,

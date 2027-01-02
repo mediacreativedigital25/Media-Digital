@@ -16,7 +16,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { apiFetch } from '../lib/api.ts';
+import { apiFetch, compareNewestFirst } from '../lib/api.ts';
 import { formatDiscountRule, formatUserAddressShort } from '../lib/discount.ts';
 import {
   downloadUsersTemplateXls,
@@ -193,7 +193,9 @@ export function UsersManagementSection({
         addrText.includes(q) ||
         (u.partnerCode || '').toLowerCase().includes(q);
       return matchRole && matchMarket && matchStatus && matchQ;
-    });
+    }).sort((a, b) =>
+      compareNewestFirst(a.createdAt, b.createdAt, undefined, undefined, a.userCode || a.name, b.userCode || b.name),
+    );
   }, [users, userSearch, userRoleFilter, userMarketFilter, userStatusFilter]);
 
   const filteredUsers = useMemo(

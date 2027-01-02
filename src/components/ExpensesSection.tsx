@@ -16,7 +16,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { apiFetch, formatDateShort, formatRupiah, isSafeMediaUrl, resolveMediaUrl } from '../lib/api.ts';
+import { apiFetch, compareNewestFirst, formatDateShort, formatRupiah, isSafeMediaUrl, resolveMediaUrl } from '../lib/api.ts';
 import type {
   BusinessLine,
   BusinessLineKey,
@@ -558,7 +558,16 @@ export function ExpensesSection({
       );
 
       return codeMatch || recordedMatch || notesMatch || itemMatch;
-    });
+    }).sort((a, b) =>
+      compareNewestFirst(
+        a.transactionDate,
+        b.transactionDate,
+        a.createdAt,
+        b.createdAt,
+        a.code,
+        b.code,
+      ),
+    );
   }, [expenseTransactions, searchQuery, statusFilter, dateFrom, dateTo, categoryLabelMap]);
 
   const displayedTransactions = useMemo(

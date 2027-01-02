@@ -2710,24 +2710,25 @@ export function StorefrontView({
                 resolvedQrisAccounts.push({
                   id: issuedOrder.paymentMethodId || 'order-qris',
                   label: issuedOrder.paymentMethodName || 'QRIS Pembayaran',
-                  imageUrl: issuedOrder.paymentQrisUrl!,
+                  imageUrl: resolveMediaUrl(issuedOrder.paymentQrisUrl!),
                 });
               } else if (
                 matchedOrderMethod?.accountType === 'qris' &&
-                isSafeMediaUrl(matchedOrderMethod.qrisImageUrl)
+                isSafeMediaUrl(resolveMediaUrl(matchedOrderMethod.qrisImageUrl))
               ) {
                 resolvedQrisAccounts.push({
                   id: matchedOrderMethod.id,
                   label: matchedOrderMethod.name,
-                  imageUrl: matchedOrderMethod.qrisImageUrl!,
+                  imageUrl: resolveMediaUrl(matchedOrderMethod.qrisImageUrl!),
                 });
               } else if (!issuedOrder.paymentMethodId) {
                 for (const m of catalogPaymentMethods) {
-                  if (m.accountType === 'qris' && isSafeMediaUrl(m.qrisImageUrl)) {
+                  const resolvedQris = resolveMediaUrl(m.qrisImageUrl);
+                  if (m.accountType === 'qris' && isSafeMediaUrl(resolvedQris)) {
                     resolvedQrisAccounts.push({
                       id: m.id,
                       label: m.name,
-                      imageUrl: m.qrisImageUrl!,
+                      imageUrl: resolvedQris,
                     });
                   }
                 }
@@ -2799,6 +2800,7 @@ export function StorefrontView({
                               <img
                                 src={qris.imageUrl}
                                 alt={`QRIS ${qris.label}`}
+                                referrerPolicy="no-referrer"
                                 className="h-44 w-44 rounded-md border border-[#E6E8EC] bg-white object-contain p-1.5 dark:border-slate-700"
                               />
                               <div className="mt-1.5 text-[10px] text-slate-500">

@@ -13,7 +13,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { apiFetch, formatDateShort, isSafeMediaUrl } from '../lib/api.ts';
+import { apiFetch, formatDateShort, isSafeMediaUrl, resolveMediaUrl } from '../lib/api.ts';
 import {
   FINLOGO_GROUP_LABELS,
   FINLOGO_OPTIONS,
@@ -836,10 +836,10 @@ export function CashBankSection({
                   <QrCode className="h-3.5 w-3.5" />
                   <span>Gambar QRIS (Katalog &amp; Invoice)</span>
                 </div>
-                {isSafeMediaUrl(detailAccount.qrisImageUrl) ? (
+                {isSafeMediaUrl(resolveMediaUrl(detailAccount.qrisImageUrl)) ? (
                   <div className="mt-2.5 flex justify-center rounded-lg border border-[#E6E8EC] bg-white p-3 dark:border-slate-700">
                     <img
-                      src={detailAccount.qrisImageUrl}
+                      src={resolveMediaUrl(detailAccount.qrisImageUrl)}
                       alt={`QRIS ${detailAccount.name}`}
                       referrerPolicy="no-referrer"
                       className="max-h-56 w-auto rounded object-contain"
@@ -1197,10 +1197,10 @@ export function CashBankSection({
                   <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                     Otomatis dikonversi ke WebP (maks. 1280 px, maks. 10 MB). Mendukung JPG, PNG, WebP, AVIF, dan HEIC/HEIF iPhone.
                   </p>
-                  {isSafeMediaUrl(form.qrisImageUrl) && (
+                  {isSafeMediaUrl(resolveMediaUrl(form.qrisImageUrl)) && (
                     <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-[#E6E8EC] bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900">
                       <img
-                        src={form.qrisImageUrl}
+                        src={resolveMediaUrl(form.qrisImageUrl)}
                         alt="Pratinjau QRIS"
                         referrerPolicy="no-referrer"
                         className="h-24 w-24 rounded border border-[#E6E8EC] bg-white object-contain p-1 dark:border-slate-700"

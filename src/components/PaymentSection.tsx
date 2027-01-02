@@ -16,7 +16,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { apiFetch, formatDateShort, formatRupiah, isSafeMediaUrl, resolveMediaUrl } from '../lib/api.ts';
+import { apiFetch, compareNewestFirst, formatDateShort, formatRupiah, isSafeMediaUrl, resolveMediaUrl } from '../lib/api.ts';
 import type {
   BusinessLine,
   BusinessLineKey,
@@ -295,7 +295,16 @@ export function PaymentSection({
         inv.customerEmail.toLowerCase().includes(q) ||
         roleLabel.toLowerCase().includes(q);
       return matchLine && matchStatus && matchFrom && matchTo && matchSearch;
-    });
+    }).sort((a, b) =>
+      compareNewestFirst(
+        a.invoiceDate,
+        b.invoiceDate,
+        a.createdAt,
+        b.createdAt,
+        a.invoiceNumber,
+        b.invoiceNumber,
+      ),
+    );
   }, [
     outstandingInvoices,
     billSearch,
@@ -336,7 +345,16 @@ export function PaymentSection({
         inv.customerName.toLowerCase().includes(q) ||
         inv.customerEmail.toLowerCase().includes(q)
       );
-    });
+    }).sort((a, b) =>
+      compareNewestFirst(
+        a.invoiceDate,
+        b.invoiceDate,
+        a.createdAt,
+        b.createdAt,
+        a.invoiceNumber,
+        b.invoiceNumber,
+      ),
+    );
   }, [outstandingInvoices, invoicePickerSearch]);
 
   const pendingPaymentsCount = useMemo(
@@ -361,7 +379,16 @@ export function PaymentSection({
         (p.customerCode || '').toLowerCase().includes(q) ||
         p.customerName.toLowerCase().includes(q);
       return matchStatus && matchType && matchMethod && matchFrom && matchTo && matchSearch;
-    });
+    }).sort((a, b) =>
+      compareNewestFirst(
+        a.paymentDate,
+        b.paymentDate,
+        a.createdAt,
+        b.createdAt,
+        a.paymentNumber,
+        b.paymentNumber,
+      ),
+    );
   }, [payments, paySearch, payStatusFilter, payTypeFilter, payMethodFilter, payDateFrom, payDateTo]);
 
   const displayedPayments = useMemo(

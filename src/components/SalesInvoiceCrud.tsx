@@ -9,7 +9,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { apiFetch, formatDateShort, formatRupiah, isSafeMediaUrl } from '../lib/api.ts';
+import { apiFetch, compareNewestFirst, formatDateShort, formatRupiah, isSafeMediaUrl, resolveMediaUrl } from '../lib/api.ts';
 import { formatUserAddressShort } from '../lib/discount.ts';
 import type {
   BusinessLine,
@@ -122,7 +122,12 @@ export function SalesInvoiceCrud({
 
   // Only Confirmed SOs that do NOT have an invoice yet can be converted via Tambah Invoice
   const eligibleSalesOrders = useMemo(
-    () => salesOrders.filter((so) => so.status === 'confirmed' && !so.linkedInvoiceNumber),
+    () =>
+      salesOrders
+        .filter((so) => so.status === 'confirmed' && !so.linkedInvoiceNumber)
+        .sort((a, b) =>
+          compareNewestFirst(a.soDate, b.soDate, a.createdAt, b.createdAt, a.soNumber, b.soNumber),
+        ),
     [salesOrders],
   );
 
@@ -204,7 +209,16 @@ export function SalesInvoiceCrud({
         (inv.partnerCode || '').toLowerCase().includes(q) ||
         inv.items.some((it) => it.productName.toLowerCase().includes(q));
       return matchLine && matchFrom && matchTo && matchSearch;
-    });
+    }).sort((a, b) =>
+      compareNewestFirst(
+        a.invoiceDate,
+        b.invoiceDate,
+        a.createdAt,
+        b.createdAt,
+        a.invoiceNumber,
+        b.invoiceNumber,
+      ),
+    );
   }, [salesInvoices, lineFilter, dateFrom, dateTo, searchQuery, customerByEmail]);
 
   const displayedInvoices = useMemo(
@@ -1198,8 +1212,9 @@ export function SalesInvoiceCrud({
                             Scan {qris.name}
                           </div>
                           <img
-                            src={qris.qrisImageUrl}
+                            src={resolveMediaUrl(qris.qrisImageUrl)}
                             alt={`QRIS ${qris.name}`}
+                            referrerPolicy="no-referrer"
                             className="h-40 w-40 rounded-md border border-[#E6E8EC] bg-white object-contain p-1.5 dark:border-slate-700"
                           />
                           <div className="mt-1.5 text-[10px] text-slate-500">
